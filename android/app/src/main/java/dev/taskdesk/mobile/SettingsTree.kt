@@ -78,6 +78,8 @@ object SettingsTree {
         const val WORKING_SEPARATELY = "Working chats in their own tab"
         const val SHOW_BOTS = "Show Bots"
         const val ONLY_MINE = "Only my chats"
+        const val IN_CHAT = "In the chat"
+        const val CHAT_STEPS = "Steps in the chat"
         const val NEEDS_YOU = "Needs you"
         const val SORT_URGENCY = "Sort by urgency"
         const val NEXT_TASK = "Open the next chat after a decision"
@@ -88,6 +90,7 @@ object SettingsTree {
         const val NAMES_IN_APP_LANGUAGE = "Chat names in the app's language"
         val groups = listOf(
             Group(TASK_LIST, listOf(WORKING_SEPARATELY, SHOW_BOTS, ONLY_MINE)),
+            Group(IN_CHAT, listOf(CHAT_STEPS)),
             Group(NEEDS_YOU, listOf(SORT_URGENCY, NEXT_TASK, QUIET_FYI)),
             Group(NEW_TASKS, listOf(DEFAULT_FOLDER, SAME_TASK, NAMES_IN_APP_LANGUAGE)),
         )

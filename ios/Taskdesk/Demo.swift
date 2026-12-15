@@ -22,7 +22,7 @@ enum Demo {
         let issueGroups: [Obj] = [["id": "ig1", "name": "Web app", "color": "#2b6cb0", "key": "WA", "shared": true], ["id": "ig2", "name": "Infra", "color": "#c05621", "key": "INF", "shared": true], ["id": "ig3", "name": "Company", "color": "#2f855a", "key": "CO", "shared": true]]
         let issueLabels: [Obj] = [["name": "bug", "color": "#e53e3e"], ["name": "ui", "color": "#2b6cb0"], ["name": "ios", "color": "#d69e2e"], ["name": "in person", "color": "#10b981"], ["name": "post", "color": "#f59e0b"]]
         let groups: [Obj] = [["id": "g1", "name": "Home", "color": "#2f855a"], ["id": "g2", "name": "Work", "color": "#2b6cb0"]]
-        var me: Obj = ["person": "demo", "name": "Alice", "multiplayer": false, "workingChip": false, "voice": false,
+        var me: Obj = ["person": "demo", "name": "Alice", "multiplayer": false, "workingChip": false, "voice": false, "chatSteps": "fold",
                        "caps": ["vault": true, "logins": false, "bots": false]]
         /// `-demoTeam 1` (simulator shots, SHOTS_ONLY=bots): a shared server with two more people and two Bots, one of
         /// them offered to Alice (the takeover card, Bot settings' Owner and People). Never in the demo people try.
@@ -339,6 +339,11 @@ enum Demo {
         case "/api/push", "/api/push/remove": return ok
         case "/api/settings/working-chip": s.me["workingChip"] = b["on"] as? Bool == true; return encode(["on": s.me["workingChip"]!])
         case "/api/settings/voice": return encode(["on": false])
+        case "/api/settings/chat-steps":
+            let m = b["mode"] as? String
+            s.me["chatSteps"] = m ?? "fold"
+            if let m { s.me["chatStepsSet"] = m } else { s.me.removeValue(forKey: "chatStepsSet") }
+            return encode(["mode": m.map { $0 as Any } ?? NSNull(), "effective": s.me["chatSteps"]!])
         case "/api/settings/favorites": s.me["favorites"] = b["favorites"] ?? [Any](); return encode(["favorites": s.me["favorites"]!])
         case "/api/settings/language": s.me["language"] = b["language"] as? String ?? "en"; return encode(["language": s.me["language"]!])
         // Bug reports: nothing leaves the demo; a sent one shows in the list as kept.
