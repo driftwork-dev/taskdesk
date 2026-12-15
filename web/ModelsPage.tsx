@@ -21,9 +21,10 @@ import { LimitBars, claudeWins, resetText } from './dialogs.tsx';
 import { openSecret } from './secretlink.tsx';
 import { ProviderCard } from './ProviderCard.tsx';
 import { ProviderAccounts, addAccountLabel, showsAccounts } from './ProviderAccounts.tsx';
+import { CapForm, capText } from './CapForm.tsx';
 import { ProviderWizard } from './ProviderWizard.tsx';
 import { mergeProvider } from './providerwizard.ts';
-import { accountLabel, firstInOrder, statusLoader } from './provideraccount.ts';
+import { accountLabel, capHit, firstInOrder, statusLoader } from './provideraccount.ts';
 import { Logo } from './Logo.tsx';
 import { ModelPicker } from './ModelPicker.tsx';
 import { AUTO_PICK, isAutoPick, modelName, modelsUseRev, refreshModels, seedModels, setCachedUse, useModels } from './Models.tsx';
@@ -61,50 +62,6 @@ export function extraText(x: NonNullable<TeamAccount['usage']>['extra'] | undefi
     }
   };
   return x.limitMinor !== null ? t('Extra usage: {used} of {limit} used', { used: money(x.usedMinor), limit: money(x.limitMinor) }) : t('Extra usage: {used} used', { used: money(x.usedMinor) });
-}
-
-/** The text of an account's usage cap, e.g. "5 h 80 % · week 90 %"; empty when it has none. */
-const capText = (cap: TeamAccount['cap']) =>
-  [cap?.fiveHour ? `5 h ${cap.fiveHour} %` : '', cap?.sevenDay ? t('week {pct} %', { pct: cap.sevenDay }) : ''].filter(Boolean).join(' · ');
-
-/** The usage cap of a Claude account: up to how much of each window its tasks use; then they go on with the next account. */
-function CapForm({ a, onSave, onCancel }: { a: TeamAccount; onSave: (cap: { fiveHour: number | null; sevenDay: number | null }) => void; onCancel: () => void }) {
-  const tr = useT();
-  const [five, setFive] = useState(a.cap?.fiveHour ? String(a.cap.fiveHour) : '');
-  const [week, setWeek] = useState(a.cap?.sevenDay ? String(a.cap.sevenDay) : '');
-  // Whole percents from 0 to 100; empty, 0 and 100 all mean no cap (the server's normalizeCap reads them the same way),
-  // so a cap can always be set back to the full window.
-  const num = (v: string) => {
-    const n = v.trim() ? Number(v) : 0;
-    return n > 0 && n < 100 ? n : null;
-  };
-  const bad = (v: string) => !!v.trim() && !(/^\d{1,3}$/.test(v.trim()) && Number(v) <= 100);
-  const invalid = bad(five) || bad(week);
-  const save = () => !invalid && onSave({ fiveHour: num(five), sevenDay: num(week) });
-  const keys = (e: KeyboardEvent) => {
-    if (e.key === 'Enter') (e.preventDefault(), save());
-    if (e.key === 'Escape') (e.preventDefault(), e.stopPropagation(), onCancel());
-  };
-  return (
-    <div className="mrow-form cap-form">
-      <span className="muted small">{tr("Stop using this account at")}</span>
-      <Label>
-        <Input className="plain" inputMode="numeric" autoFocus value={five} onChange={(e) => setFive(e.target.value)} onKeyDown={keys} placeholder="–" aria-label={tr("5-hour cap in percent")} />
-        {tr("% of 5 h")}
-      </Label>
-      <Label>
-        <Input className="plain" inputMode="numeric" value={week} onChange={(e) => setWeek(e.target.value)} onKeyDown={keys} placeholder="–" aria-label={tr("Weekly cap in percent")} />
-        {tr("% of the week")}
-      </Label>
-      <span className="mrow-fill" />
-      <Button variant="ghost" size="sm" onClick={onCancel}>
-        {tr("Cancel")}
-      </Button>
-      <Button variant="primary" size="sm" disabled={invalid} onClick={save} tip={tr("Empty, 0 or 100: no cap, up to the limit")}>
-        {tr("Save")}
-      </Button>
-    </div>
-  );
 }
 
 function accountState(a: TeamAccount): { text: string; tone: '' | 'now' | 'bad' } | null {
@@ -480,8 +437,6 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
       .finally(() => setBusy(false));
   };
 
-  const accountAgents = providers.filter((p) => accountKinds.includes(p.kind));
-  const addAccountKind: ProviderKind | 'any' | null = accountAgents.length === 1 ? accountAgents[0].kind : accountAgents.length > 1 ? 'any' : null;
   const googleLogin = useAntigravitySignIn((provider) => {
     setCheckingIds((ids) => (ids.includes(provider.id) ? ids : [...ids, provider.id]));
     providersChanged();
@@ -492,10 +447,9 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
     if (e.key === 'Escape' && rowMenuOpen()) return false;
     if (e.key === 'Escape') return (typing() ? (document.activeElement as HTMLElement).blur() : onClose(), true);
     if (typing()) return false;
-    // A (and N, its old key for a provider) opens the add-provider wizard (Claude among the others).
+    // A adds a provider; N adds an account (Claude, Codex, Antigravity alike, like "Add a Claude account" in ⇧A): both
+    // open the wizard, which asks which.
     if (e.key === 'a' || e.key === 'n') return (setAddKind('any'), true);
-    // U: another account of an agent that has one (Codex, Antigravity); with both, the wizard asks which.
-    if (e.key === 'u' && addAccountKind) return (setAddKind(addAccountKind), true);
     if (e.key === 'm') return (setPicker(true), true);
     if (e.key === 'o') return (order.toggle(), true);
     if (e.key === 'r') return (load(true), true);
@@ -510,6 +464,19 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
         load();
         onSaved(r.cap ? tr('{name}: tasks stop using it at {cap}', { name: a.name, cap: capText(r.cap) }) : tr('{name}: no usage cap', { name: a.name }));
       }, fail);
+  };
+
+  // A Codex or Antigravity account's cap: an admin, or the person whose sign-in it is (one of its grants is theirs).
+  const managesAccount = (a: ProviderStatus) => admin || !!a.accountGrants?.some((g) => g.owner === me);
+  const saveProviderCap = (a: ProviderStatus, cap: { fiveHour: number | null; sevenDay: number | null }) => {
+    setCapFor(null);
+    const name = accountLabel(a);
+    const before = { fiveHour: a.cap?.fiveHour ?? null, sevenDay: a.cap?.sevenDay ?? null };
+    record(tr('Changed the usage cap of {name}', { name }), () => api.providerCap(a.id, before).then(() => providersChanged()));
+    api.providerCap(a.id, cap).then((r) => {
+      providersChanged();
+      onSaved(r.cap ? tr('{name}: tasks stop using it at {cap}', { name, cap: capText(r.cap) }) : tr('{name}: no usage cap', { name }));
+    }, fail);
   };
 
   const mineWithConnectors = new Set((accounts ?? []).filter((x) => x.connectors && x.owner === me && x.email).map((x) => x.email.toLowerCase()));
@@ -602,7 +569,7 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
           </div>
         ))
       : null;
-  const addAccountItem = (p: ProviderStatus): Item[] => (accountKinds.includes(p.kind) ? [{ label: tr('Add account'), keys: 'U', run: () => setAddKind(p.kind) }] : []);
+  const addAccountItem = (p: ProviderStatus): Item[] => (accountKinds.includes(p.kind) ? [{ label: tr('Add account'), run: () => setAddKind(p.kind) }] : []);
 
   const providerRow = (p: ProviderStatus) => {
     // One provider per agent: its accounts are rows of their own under it (ProviderAccounts).
@@ -757,10 +724,14 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
             ...agentItems,
             ...(admin && a.accountGrants?.length ? [{ label: tr('Sharing'), run: () => setSharing((id) => (id === a.id ? null : a.id)) }] : []),
             ...((a.accountGrants?.length ?? 0) > 1 ? (a.accountGrants ?? []).filter((g) => eligible(g) && p.accountOrder?.[0] !== g.id).map((g) => ({ label: tr('Use {name} first', { name: g.email || personName(g.source) }), run: () => preferGrant(p, g) })) : []),
+            // Like a Claude account: Check again while it is skipped (limited or at its cap), and its usage cap.
+            ...(managesAccount(a) && a.ready && (providerLimit(a) || capHit(a)) ? [{ label: tr('Check again'), run: () => api.providerCheck(a.id).then(() => providersChanged(), fail) }] : []),
+            ...(managesAccount(a) ? [{ label: a.cap && capText(a.cap) ? tr('Usage cap ({cap})', { cap: capText(a.cap) }) : tr('Usage cap'), run: () => setCapFor((s) => (s === a.id ? null : a.id)) }] : []),
           ]}
           more={(a) => (
             <>
               {a === (p.accounts ?? [p])[0] && agentForms}
+              {capFor === a.id && <CapForm a={a} onCancel={() => setCapFor(null)} onSave={(cap) => saveProviderCap(a, cap)} />}
               {grantForms(a)}
               {emailFor === a.id && <ProviderEmailForm provider={a} onClose={() => setEmailFor(null)} onSaved={providersChanged} />}
             </>
@@ -943,7 +914,7 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
       <div className="dialog-bar">
         <span className="composer-hint">
           <span className="hint-item"><Kbd>A</Kbd> {tr('add')}</span>
-          {addAccountKind && <span className="hint-item"><Kbd>U</Kbd> {tr('add account')}</span>}
+          <span className="hint-item"><Kbd>N</Kbd> {tr('add account')}</span>
           <span className="hint-item"><Kbd>M</Kbd> {tr('default')}</span>
           <span className="hint-item"><Kbd>O</Kbd> {tr('next subscription')}</span>
           <span className="hint-item"><Kbd>J</Kbd><Kbd>K</Kbd> {tr('provider')}</span>

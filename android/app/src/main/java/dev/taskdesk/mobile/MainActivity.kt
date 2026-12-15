@@ -416,8 +416,12 @@ class MainActivity : ComponentActivity() {
                         }
                         accountSwitch != null && pairing != null -> {
                             BackHandler { accountSwitch = null }
+                            // "login:<task>" / "limit:<task>" from a task's limit row, "settings" from Settings.
+                            val switchKind = accountSwitch!!.substringBefore(':')
+                            val switchTask = accountSwitch!!.substringAfter(':', "").ifEmpty { null }
                             dev.taskdesk.mobile.ui.AccountSwitchScreen(
-                                Api(pairing!!), login = when (accountSwitch) { "login" -> true; "limit" -> false; else -> null }, offline = offline,
+                                Api(pairing!!), login = when (switchKind) { "login" -> true; "limit" -> false; else -> null }, offline = offline,
+                                taskId = switchTask, taskProvider = switchTask?.let { t -> tasks.firstOrNull { it.id == t }?.provider },
                                 onSwitched = { store.refresh(); store.loadUsage() }, onBack = { accountSwitch = null },
                             )
                         }
@@ -503,7 +507,7 @@ class MainActivity : ComponentActivity() {
                                     },
                                     nameOf = { pid -> PeopleRules.name(pid, people) },
                                     owner = tasks.firstOrNull { it.id == id }?.let { PeopleRules.teammate(it, Viewer.of(me), people) },
-                                    onAccounts = { login -> accountSwitch = if (login) "login" else "limit" },
+                                    onAccounts = { login -> accountSwitch = (if (login) "login" else "limit") + ":" + id },
                                     actions = TaskActions(
                                         later = { store.remind(id, it) },
                                         archive = { store.archive(id) },

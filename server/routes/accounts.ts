@@ -6,9 +6,9 @@ import os from 'node:os';
 import type { Router } from './router.ts';
 import { serverAccountsHere } from '../privatelogin.ts';
 import { DEMO, DEMO_CONNECTIONS, DEMO_LOGIN, allowedOrigin, json, readBody, route } from './router.ts';
-import { noteProviderStatus, providerLimitedUntil, resumeLimited, resumeOnServerAccount } from '../runner.ts';
+import { checkProviderAgain, noteProviderStatus, providerLimitedUntil, resumeLimited, resumeOnServerAccount } from '../runner.ts';
 import { agentSpec } from '../acpagents.ts';
-import { type Provider, type ProviderStatus, KINDS, accountsOf, orderedAccountsOf, shownProviders, baseIdOf, accountOf as providerAccount, addProvider, allModels, catalogExisting, demoPending, demoSignIn, getProvider, providerCatalog, providerModels, keyCommand, listProviders, providerEmail, providerStatus, refreshSignInModels, removeProvider, updateProvider } from '../providers.ts';
+import { type Provider, type ProviderStatus, KINDS, accountsOf, orderedAccountsOf, shownProviders, baseIdOf, accountOf as providerAccount, addProvider, allModels, catalogExisting, demoPending, demoSignIn, getProvider, providerCatalog, providerModels, keyCommand, listProviders, providerEmail, providerStatus, refreshSignInModels, removeProvider, updateProvider, takesCap, noteAccountEmail } from '../providers.ts';
 import { forgetProbe, openAgent } from '../acpprobe.ts';
 import {
   reloginNow,
@@ -44,7 +44,8 @@ import type http from 'node:http';
 /** Anthropic's installer for Claude Code (into ~/.local/bin), the command scripts/install.sh names. */
 export const CLAUDE_INSTALL = 'curl -fsSL https://claude.ai/install.sh | bash';
 import { providerLimit } from '../../web/vendors.ts';
-import { mayUse } from '../serveraccounts.ts';
+import { mayUse, normalizeCap } from '../serveraccounts.ts';
+import { overWindowCap } from '../fallback.ts';
 import { providerShares } from '../providersharing.ts';
 import { getPerson, isMultiplayer, listPeople } from '../people.ts';
 import { dropModels, setLocalKey, storeKeyFor } from '../providers.ts';
@@ -83,6 +84,7 @@ const withLimit = (st: ProviderStatus, person: string | null | undefined): Provi
   const email = st.email ?? providerEmail(getSettings(person).providerEmails?.[st.id]);
   const viewer = person && mp() && st.kind !== 'claude' ? getPerson(person) : undefined;
   if (viewer && st.ready && !st.sharedFrom) providerShares.observe(st.id, viewer.id, email);
+  if (email && st.email) noteAccountEmail(person, st.id, email);
   // The person's own computer as a place: why this provider's agent cannot run there now (not installed or signed in
   // there, agentready.ts). The pickers show it for a task on that computer (web/modelpicker.ts forPlace).
   const notThere = isServer() ? macAgentProblem(st, person ?? null) : null;
@@ -101,7 +103,7 @@ export function foldAccounts(all: ProviderStatus[], person: string | null | unde
     if (!st) return [];
     const accounts = orderedAccountsOf(p.id, person).map((a) => byId.get(a.id)).filter((a): a is ProviderStatus => !!a);
     if (accounts.length < 2) return [st];
-    const usable = accounts.filter((a) => a.ready && !a.limitedUntil);
+    const usable = accounts.filter((a) => a.ready && !a.limitedUntil && !overWindowCap(a.usage, a.cap));
     const next = usable[0] ?? accounts.find((a) => a.ready) ?? st;
     const limits = accounts.map((a) => a.limitedUntil ?? null);
     const limitedUntil = limits.every((l) => !!l) ? Math.min(...(limits as number[])) : null;
@@ -497,6 +499,26 @@ export function register(router: Router) {
         } catch (e) {
           return json(res, 400, { error: (e as Error).message });
         }
+        return json(res, 200, withLimit(await providerStatus(p, ctx.person), ctx.person));
+      }
+      // A subscription account's usage cap and Check again (Codex, Antigravity, Grok Build), like a Claude account's (fallback.ts overWindowCap).
+      // The cap: an admin (any person on a computer) or the person who owns a share of the account.
+      if (parts[3] === 'cap' && parts.length === 4 && takesCap(p)) {
+        const viewer = mp() && ctx.person && ctx.actor.kind === 'person' && !ctx.via ? getPerson(ctx.person) : undefined;
+        const owns = !!viewer && providerShares.list(p.id, viewer, listPeople()).some((g) => g.owner === viewer.id);
+        if (!editsProviders(ctx) && !owns) return json(res, 403, { error: 'Only an admin or the account\'s owner can set its usage cap.' });
+        try {
+          const cap = normalizeCap(await readBody(req));
+          updateProvider(p.id, { cap });
+          checkProviderAgain(ctx.person, p.id);
+          return json(res, 200, { ok: true, cap });
+        } catch (e) {
+          return json(res, 400, { error: (e as Error).message });
+        }
+      }
+      if (parts[3] === 'check' && parts.length === 4 && takesCap(p)) {
+        if (ctx.actor.kind === 'agent' || ctx.via) return json(res, 403, { error: 'Only a person can check an account again.' });
+        checkProviderAgain(ctx.person, p.id);
         return json(res, 200, withLimit(await providerStatus(p, ctx.person), ctx.person));
       }
       // The demo (providers.ts demoPending): a sign-in or a key only marks the provider signed in; nothing runs or is kept.

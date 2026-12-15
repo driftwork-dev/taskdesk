@@ -202,3 +202,78 @@ enum AccountMenu {
         }
     }
 }
+
+/// The state of one account row on Settings › AI providers and in the account switch, a Claude account's and an
+/// agent's (Codex, Antigravity, an ACP agent on its plan) alike: one badge set (the web's ModelsPage.tsx `accountState`
+/// and ProviderAccounts.tsx). Pure, tested in ProviderAccountsTests.swift.
+enum AccountRowState: Equatable {
+    /// Cannot run: Sign-in expired, Token rejected, No token, Not signed in or Not ready (the text).
+    case signedOut(String)
+    /// Skipped because of the account itself (a Claude problem).
+    case skipped
+    /// At its usage limit, until (ms; nil: not known).
+    case limited(Double?)
+    /// At its usage cap, until (ms; nil: not known).
+    case capped(Double?)
+    /// The account new tasks take.
+    case inUse
+    case ready
+    /// No badge (a Claude account this person may not use).
+    case none
+
+    struct Badge: Equatable {
+        var text: String
+        var bad: Bool
+        /// In use: the accent tone.
+        var strong: Bool
+    }
+
+    /// The badge; nil for `none`. `reset`: a reset time in words ("03:00").
+    func badge(reset: (Double) -> String) -> Badge? {
+        switch self {
+        case .signedOut(let text): return Badge(text: text, bad: true, strong: false)
+        case .skipped: return Badge(text: tr("Skipped"), bad: true, strong: false)
+        case .limited(let until):
+            return Badge(text: until.map { tr("Limited · {reset}", ["reset": reset($0)]) } ?? tr("Limited"), bad: true, strong: false)
+        case .capped(let until):
+            return Badge(text: until.map { tr("At its cap · {reset}", ["reset": reset($0)]) } ?? tr("At its cap"), bad: true, strong: false)
+        case .inUse: return Badge(text: tr("In use"), bad: false, strong: true)
+        case .ready: return Badge(text: tr("Ready"), bad: false, strong: false)
+        case .none: return nil
+        }
+    }
+
+    /// When a limited or capped account is usable again (the footer's "Usable again …"); nil otherwise or unknown.
+    var usableAgain: Double? {
+        switch self {
+        case .limited(let until), .capped(let until): return until
+        default: return nil
+        }
+    }
+
+    /// A Claude account (GET /api/accounts).
+    static func of(_ a: AccountUsage) -> AccountRowState {
+        if a.expired == true { return .signedOut(tr("Sign-in expired")) }
+        switch a.effectiveState {
+        case "rejected": return .signedOut(tr("Token rejected"))
+        case "no-token": return .signedOut(tr("No token"))
+        case "problem": return .skipped
+        case "limited": return .limited(a.limitedUntil)
+        case "capped": return .capped(a.capped?.until)
+        default: break
+        }
+        if a.hasToken == false { return .signedOut(tr("No token")) }
+        if a.active == true { return .inUse }
+        return a.mayUse == false ? .none : .ready
+    }
+
+    /// An agent's account row (`inUse`: the account new tasks take, ProviderUsage.inUseId).
+    static func of(_ p: ProviderUsage, inUse: Bool, now: Double = Date().timeIntervalSince1970 * 1000) -> AccountRowState {
+        if !p.ready {
+            return .signedOut(p.status.range(of: "^not signed in", options: [.regularExpression, .caseInsensitive]) != nil ? tr("Not signed in") : tr("Not ready")) // i18n-ignore: a pattern
+        }
+        if let l = p.limit(now: now) { return .limited(l.resetsAt) }
+        if let c = p.capHit(now: now) { return .capped(c.until) }
+        return inUse ? .inUse : .ready
+    }
+}

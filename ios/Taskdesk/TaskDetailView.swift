@@ -562,7 +562,7 @@ struct TaskChat: View {
             // instead of sitting in a nested, folded "⋯" row.
             ToolbarItemGroup(placement: .secondaryAction) { menuItems }
         }
-        .sheet(isPresented: $showAccounts) { AccountSwitchView(login: task?.limitLogin == true) }
+        .sheet(isPresented: $showAccounts) { AccountSwitchView(login: task?.limitLogin == true, taskId: taskId) }
         .sheet(isPresented: $showBot) { BotSheet(taskId: taskId).environmentObject(store) }
         .sheet(isPresented: $showSetup, onDismiss: { Task { setupOpen = await SetupChecklist.openCount(store.api, taskId: taskId) } }) {
             if let api = store.api { SetupChecklistSheet(api: api) }

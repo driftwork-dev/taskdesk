@@ -62,6 +62,35 @@ export function exhaustedUntil(windows: { pct: number; resetsAt?: number | null 
   return Math.min(Math.min(...resets), now + maxMs);
 }
 
+/** A usage cap per window (whole percents; serveraccounts.ts UsageCap): Taskdesk uses an account only up to it. */
+export type WindowCap = { fiveHour?: number | null; sevenDay?: number | null };
+
+/** The window of a Codex or Antigravity account whose use is at or past its cap now (like a Claude account's
+ *  `overCap`): `5h` counts against `fiveHour`, `week` against `sevenDay`, the fullest model group of each. A window
+ *  whose reset passed is over. Null without a cap, usage or a window at its cap. */
+export function overWindowCap(windows: { window?: string; pct: number; resetsAt?: number | null }[] | null | undefined, cap: WindowCap | null | undefined, now = Date.now()): { window: 'fiveHour' | 'sevenDay'; pct: number; cap: number; resetsAt: number | null } | null {
+  if (!cap || !windows?.length) return null;
+  let hit: ReturnType<typeof overWindowCap> = null;
+  for (const [key, name] of [['fiveHour', '5h'], ['sevenDay', 'week']] as const) {
+    const c = cap[key];
+    if (!c) continue;
+    for (const w of windows) {
+      if (w.window !== name || w.pct < c || (typeof w.resetsAt === 'number' && w.resetsAt <= now)) continue;
+      const resetsAt = typeof w.resetsAt === 'number' ? w.resetsAt : null;
+      if (!hit || (resetsAt ?? Infinity) > (hit.resetsAt ?? Infinity)) hit = { window: key, pct: w.pct, cap: c, resetsAt };
+    }
+  }
+  return hit;
+}
+
+/** Until when an account at its cap is skipped (`exhaustedUntil` for a cap): its reset, at most `maxMs` ahead so a
+ *  changed cap or a fresh check counts soon. Null while it has room under its cap. */
+export function cappedUntil(windows: Parameters<typeof overWindowCap>[0], cap: WindowCap | null | undefined, now = Date.now(), maxMs = 3 * 60_000): number | null {
+  const hit = overWindowCap(windows, cap, now);
+  if (!hit) return null;
+  return Math.min(hit.resetsAt ?? now + 60_000, now + maxMs);
+}
+
 export type Candidate = { id: string; ready: boolean };
 
 /**

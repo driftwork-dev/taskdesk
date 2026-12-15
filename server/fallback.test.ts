@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LimitBook, byRoom, exhaustedUntil, fallbackOf, firstLive, isSubscription, orderSubscriptions, pickFallback, quotaText, rankFallbacks, resetsIn, roomOf, sameKindFirst, signedOutError, tierModels } from './fallback.ts';
+import { LimitBook, byRoom, cappedUntil, exhaustedUntil, overWindowCap, fallbackOf, firstLive, isSubscription, orderSubscriptions, pickFallback, quotaText, rankFallbacks, resetsIn, roomOf, sameKindFirst, signedOutError, tierModels } from './fallback.ts';
 
 const c = (id: string, ready = true) => ({ id, ready });
 const none = () => false;
@@ -173,4 +173,17 @@ test('exhaustedUntil: returns capped reset time only when a live window is at 10
   assert.equal(exhaustedUntil([{ pct: 100, resetsAt: now + 3_600_000 }], now, 180_000), now + 180_000);
   assert.equal(exhaustedUntil([{ pct: 100, resetsAt: null }], now, 180_000), now + 60_000);
   assert.equal(exhaustedUntil([{ pct: 100, resetsAt: now + 90_000 }, { pct: 100, resetsAt: now + 20_000 }], now, 180_000), now + 20_000);
+});
+
+test('overWindowCap and cappedUntil: a Codex/Antigravity account stops at its usage cap like a Claude account', () => {
+  const now = 1_000_000;
+  const w = [{ window: '5h', pct: 82, resetsAt: now + 3_600_000 }, { window: 'week', pct: 40, resetsAt: now + 86_400_000 }];
+  assert.equal(overWindowCap(w, null, now), null);
+  assert.equal(overWindowCap(w, { fiveHour: 90 }, now), null);
+  assert.deepEqual(overWindowCap(w, { fiveHour: 80 }, now), { window: 'fiveHour', pct: 82, cap: 80, resetsAt: now + 3_600_000 });
+  assert.equal(overWindowCap(w, { sevenDay: 40 }, now)?.window, 'sevenDay');
+  assert.equal(overWindowCap([{ window: '5h', pct: 95, resetsAt: now - 1 }], { fiveHour: 80 }, now), null, 'a passed reset is not over');
+  assert.equal(cappedUntil(w, { fiveHour: 50 }, now), now + 3 * 60_000, 'checked again within 3 min');
+  assert.equal(cappedUntil([{ window: '5h', pct: 60, resetsAt: now + 30_000 }], { fiveHour: 50 }, now), now + 30_000);
+  assert.equal(cappedUntil(w, { fiveHour: 90 }, now), null);
 });

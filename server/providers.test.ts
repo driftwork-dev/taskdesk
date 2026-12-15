@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { accountOf, cannotRunText, catalogExisting, claudeCannotRun, defaultKeyName, inferProvider, refusedModel, nearAddress, needsKey, parseCodexRateLimits, parseOpenRouterUsage, withCustomKey, type Provider } from './providers.ts';
+import { accountOf, cannotRunText, catalogExisting, claudeCannotRun, defaultKeyName, inferProvider, refusedModel, takesCap, nearAddress, needsKey, parseCodexRateLimits, parseOpenRouterUsage, withCustomKey, type Provider } from './providers.ts';
 
 const claude: Provider = { id: 'claude', kind: 'claude', name: 'Claude', models: ['opus', 'sonnet'] };
 const openrouter: Provider = { id: 'openrouter', kind: 'openrouter', name: 'OpenRouter', models: ['moonshotai/kimi-k3.1-pro', 'shared/model'] };
@@ -216,4 +216,12 @@ test('tierModelsFor: OpenRouter without a list of its own gets the open models o
   const t = await tierModelsFor({ id: 'or-empty', kind: 'openrouter', name: 'OpenRouter', models: [] }, null);
   assert.deepEqual(t, { strong: openModel('best'), fast: openModel('cheap') });
   assert.ok(t.fast && !/sonnet|haiku|opus/.test(t.fast));
+});
+
+test('takesCap: the subscription sign-ins take a usage cap like a Claude account (Codex, Antigravity, Grok Build)', () => {
+  assert.equal(takesCap({ kind: 'codex' }), true);
+  assert.equal(takesCap({ kind: 'antigravity' }), true);
+  assert.equal(takesCap({ kind: 'acp', agent: 'grok-build' }), true);
+  assert.equal(takesCap({ kind: 'acp', agent: 'kiro' }), false);
+  assert.equal(takesCap({ kind: 'openrouter' }), false);
 });

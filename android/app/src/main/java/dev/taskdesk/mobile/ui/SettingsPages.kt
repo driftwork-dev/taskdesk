@@ -400,7 +400,7 @@ internal fun AiModelsPage(me: Me?, accounts: List<AccountUsage>, providers: List
     fun accountForm(a: AccountUsage) {
         val id = AccountMenu.idOf(a)
         when (open?.takeIf { it.first == id }?.second) {
-            "cap" -> CapForm(a, onCancel = { open = null }) { five, week ->
+            "cap" -> CapForm(a.cap, onCancel = { open = null }) { five, week ->
                 open = null
                 act { c ->
                     val r = c.send<CapReply>("/api/accounts/${encPath(id)}/cap", mapOf("fiveHour" to five, "sevenDay" to week))
@@ -504,6 +504,8 @@ internal fun AiModelsPage(me: Me?, accounts: List<AccountUsage>, providers: List
                 ProviderMenu.Item.Edit -> MenuEntry(ProviderMenu.label(item)) { toggleForm((agent ?: pr).id, "edit") }
                 is ProviderMenu.Item.Key -> api?.let { MenuEntry(ProviderMenu.label(item)) { toggleForm(pr.id, "key") } }
                 ProviderMenu.Item.Remove -> MenuEntry(ProviderMenu.label(item), danger = true) { confirmRemoveProvider = pr }
+                ProviderMenu.Item.CheckAgain -> MenuEntry(ProviderMenu.label(item)) { act { c -> c("/api/providers/${encPath(pr.id)}/check", "POST", emptyMap()); null } }
+                is ProviderMenu.Item.Cap -> MenuEntry(ProviderMenu.label(item)) { toggleForm(pr.id, "cap") }
             }
         }
     }
@@ -525,6 +527,14 @@ internal fun AiModelsPage(me: Me?, accounts: List<AccountUsage>, providers: List
             return
         }
         when (open?.takeIf { it.first == pr.id }?.second) {
+            // A Codex, Antigravity or plan account's usage cap, the same form as a Claude account's.
+            "cap" -> CapForm(pr.cap, onCancel = { open = null }) { five, week ->
+                open = null
+                act { c ->
+                    val r = c.send<CapReply>("/api/providers/${encPath(pr.id)}/cap", mapOf("fiveHour" to five, "sevenDay" to week))
+                    AccountMenu.capSaved(pr.email?.takeIf { it.isNotEmpty() } ?: pr.name, r.cap)
+                }
+            }
             "sharing" -> {
                 val grants = pr.accountGrants.orEmpty()
                 grants.forEach { g ->
@@ -741,7 +751,7 @@ private fun ProviderEditForm(pr: ProviderUsage, onCancel: () -> Unit, onSave: (M
     }
 }
 
-/** The answer of POST /api/accounts/<id>/cap. */
+/** The answer of POST /api/accounts/<id>/cap and /api/providers/<id>/cap. */
 @kotlinx.serialization.Serializable
 private data class CapReply(val cap: AccountUsage.Cap? = null, val resumed: Int = 0)
 
@@ -782,13 +792,13 @@ private fun FoldHeading(title: String, shut: Boolean, onToggle: () -> Unit) {
     }
 }
 
-/** The usage cap of a Claude account (the web's CapForm): up to how much of each window its tasks use; then they go on
- *  with the next account. Empty: no cap. */
+/** The usage cap of an account, a Claude account's or an agent's (the web's CapForm): up to how much of each window its
+ *  tasks use; then they go on with the next account. Empty: no cap. */
 @Composable
-private fun CapForm(a: AccountUsage, onCancel: () -> Unit, onSave: (Int?, Int?) -> Unit) {
+private fun CapForm(cap: AccountUsage.Cap?, onCancel: () -> Unit, onSave: (Int?, Int?) -> Unit) {
     val p = LocalPalette.current
-    var five by remember { mutableStateOf(a.cap?.fiveHour?.takeIf { it > 0 }?.toString() ?: "") }
-    var week by remember { mutableStateOf(a.cap?.sevenDay?.takeIf { it > 0 }?.toString() ?: "") }
+    var five by remember { mutableStateOf(cap?.fiveHour?.takeIf { it > 0 }?.toString() ?: "") }
+    var week by remember { mutableStateOf(cap?.sevenDay?.takeIf { it > 0 }?.toString() ?: "") }
     val valid = AccountMenu.capValid(five) && AccountMenu.capValid(week)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(tr("Stop using this account at"), style = MaterialTheme.typography.bodySmall, color = p.inkMuted)
@@ -999,20 +1009,21 @@ private fun Badge(text: String, bad: Boolean, strong: Boolean = false) {
 @Composable
 internal fun AccountCard(a: AccountUsage, onUse: (() -> Unit)? = null, onRelogin: (() -> Unit)? = null, menu: (@Composable () -> Unit)? = null, below: @Composable () -> Unit = {}) {
     val p = LocalPalette.current
-    val state = SettingsRules.accountState(a)
+    val state = SettingsRules.rowState(a)
     UsageCardBox {
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(a.title, fontWeight = FontWeight.SemiBold, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ProviderLogo("claude", 16) // i18n-ignore: a logo key
+                    Text(a.title, fontWeight = FontWeight.SemiBold, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 // The web's second line: email (when not the name), org, plan, claude.ai connectors, usage cap.
                 AccountMenu.sub(a).takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = p.inkFaint) }
             }
-            val (text, bad) = SettingsRules.accountBadge(a)
-            Badge(text, bad, strong = !bad && a.active == true)
+            SettingsRules.rowBadge(state)?.let { b -> Badge(b.text, b.bad, strong = b.strong) }
             menu?.invoke()
         }
         SettingsRules.accountProblem(a)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = p.danger) }
-        if (state == "limited") a.limitedUntil?.let { Text(tr("Usable again {when}", "when" to RemindTimes.text(it.toLong())), style = MaterialTheme.typography.bodySmall, color = p.inkMuted) }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (a.usage?.noFiveHour == true) {
                 UsageBar(tr("Week"), a.usage.sevenDay?.pct, a.usage.sevenDay?.resetsAt)
@@ -1022,22 +1033,38 @@ internal fun AccountCard(a: AccountUsage, onUse: (() -> Unit)? = null, onRelogin
                 UsageBar(tr("Week"), a.usage?.sevenDay?.pct, a.usage?.sevenDay?.resetsAt)
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            val n = a.tasks?.size ?: 0
-            if (n > 0) Dot(DotTone.ok, PartSize.sm, modifier = Modifier.padding(end = 6.dp))
-            Text(SettingsRules.tasksRunning(n), style = MaterialTheme.typography.bodySmall, color = if (n > 0) p.inkMuted else p.inkFaint, modifier = Modifier.weight(1f))
-            Text(SettingsRules.checkedAgo(a.checkedAt ?: a.usage?.at), style = MaterialTheme.typography.bodySmall, color = p.inkFaint)
-        }
+        AccountFooter(tasks = a.tasks?.size ?: 0, usableAgain = state.usableAgain, checked = SettingsRules.checkedAgo(a.checkedAt ?: a.usage?.at))
         below()
     }
 }
 
-/** One account row of an agent (Codex, Antigravity), drawn like a Claude account: the agent's [logo], In use on the
- *  account new tasks take ([inUse]), [onPick] puts it first. */
-private data class AccountRow(val logo: String, val inUse: Boolean, val onPick: (() -> Unit)? = null)
+/** The footer line of every account row, a Claude account's and an agent's alike: the tasks running on it (null: not
+ *  known for this kind), when it is usable again, and when it was checked (null: not known for this kind). */
+@Composable
+internal fun AccountFooter(tasks: Int?, usableAgain: Double?, checked: String?) {
+    val p = LocalPalette.current
+    if (tasks == null && usableAgain == null && checked == null) return
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            if (tasks != null) {
+                if (tasks > 0) Dot(DotTone.ok, PartSize.sm, modifier = Modifier.padding(end = 6.dp))
+                Text(SettingsRules.tasksRunning(tasks), style = MaterialTheme.typography.bodySmall, color = if (tasks > 0) p.inkMuted else p.inkFaint)
+            }
+            usableAgain?.let {
+                if (tasks != null) Text(" · ", style = MaterialTheme.typography.bodySmall, color = p.inkFaint) // i18n-ignore: a separator
+                Text(tr("Usable again {when}", "when" to RemindTimes.text(it.toLong())), style = MaterialTheme.typography.bodySmall, color = p.inkMuted)
+            }
+        }
+        checked?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = p.inkFaint) }
+    }
+}
+
+/** One account row of an agent (Codex, Antigravity, an ACP agent on its plan), drawn like a Claude account: the agent's
+ *  [logo], the same badges and footer, In use on the account new tasks take ([inUse]), [onPick] puts it first. */
+internal data class AccountRow(val logo: String, val inUse: Boolean, val onPick: (() -> Unit)? = null)
 
 @Composable
-private fun ProviderCard(
+internal fun ProviderCard(
     pr: ProviderUsage,
     menu: (@Composable () -> Unit)? = null,
     /** An account row: titled by its email (else its name), its plan below, the agent's logo, In use. */
@@ -1052,9 +1079,12 @@ private fun ProviderCard(
         Row(verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f).padding(end = 8.dp)) {
                 if (account != null) {
-                    // No logo: the Claude account rows have none either.
-                    Text(title, fontWeight = FontWeight.SemiBold, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    pr.plan?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = p.inkFaint) }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ProviderLogo(account.logo, 16)
+                        Text(title, fontWeight = FontWeight.SemiBold, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    // Like a Claude account's second line: the plan and the usage cap.
+                    ProviderMenu.accountSub(pr).takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = p.inkFaint) }
                     if (!pr.ready && pr.status.isNotBlank()) Text(pr.status, style = MaterialTheme.typography.bodySmall, color = p.danger)
                 } else {
                     Text(title, fontWeight = FontWeight.SemiBold, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1067,7 +1097,7 @@ private fun ProviderCard(
             } else Badge(if (!pr.ready) tr("Not ready") else if (limit != null) tr("Limited") else tr("Ready"), bad = !pr.ready || limit != null)
             menu?.invoke()
         }
-        limit?.resetsAt?.let { Text(tr("Usable again {when}", "when" to RemindTimes.text(it.toLong())), style = MaterialTheme.typography.bodySmall, color = p.inkMuted) }
+        if (account == null) limit?.resetsAt?.let { Text(tr("Usable again {when}", "when" to RemindTimes.text(it.toLong())), style = MaterialTheme.typography.bodySmall, color = p.inkMuted) }
         if (groups.size == 1) groups[0].windows.forEach { w -> UsageBar(w.label, w.pct, w.resetsAt) }
         else groups.forEachIndexed { i, g ->
             if (i > 0) androidx.compose.material3.HorizontalDivider(color = p.line)
@@ -1078,6 +1108,8 @@ private fun ProviderCard(
             if (g.limited) g.limitedUntil?.let { Text(tr("Usable again {when}", "when" to RemindTimes.text(it.toLong())), style = MaterialTheme.typography.bodySmall, color = p.inkMuted) }
             g.windows.forEach { w -> UsageBar(w.label, w.pct, w.resetsAt) }
         }
+        // An account row: the same footer as a Claude account's (what it has: when it is usable again).
+        if (account != null) AccountFooter(tasks = null, usableAgain = SettingsRules.rowState(pr, account.inUse).usableAgain, checked = null)
         below()
     }
 }

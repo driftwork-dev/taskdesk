@@ -1,5 +1,6 @@
 package dev.taskdesk.mobile
 
+import dev.taskdesk.mobile.api.AccountUsage
 import dev.taskdesk.mobile.api.ProviderUsage
 import dev.taskdesk.mobile.api.json
 import org.junit.Assert.assertEquals
@@ -96,10 +97,12 @@ class ProviderAccountsTest {
         val off = provider("codex-4", "codex").copy(ready = false)
         val agent = codex.copy(accounts = listOf(limited, ready, off))
         assertEquals("codex-3", SettingsRules.inUseId(agent, 1_000.0))
-        assertEquals(SettingsRules.RowBadge("Limited", bad = true, strong = false), SettingsRules.accountRowBadge(limited, false, 1_000.0))
-        assertEquals(SettingsRules.RowBadge("In use", bad = false, strong = true), SettingsRules.accountRowBadge(ready, true, 1_000.0))
-        assertEquals("Ready", SettingsRules.accountRowBadge(ready, false, 1_000.0).text)
-        assertEquals("Not ready", SettingsRules.accountRowBadge(off, false, 1_000.0).text)
+        val at = { _: Double -> "03:00" }
+        assertEquals(SettingsRules.RowBadge("Limited · 03:00", bad = true, strong = false), SettingsRules.accountRowBadge(limited, false, 1_000.0, at))
+        assertEquals(SettingsRules.RowBadge("In use", bad = false, strong = true), SettingsRules.accountRowBadge(ready, true, 1_000.0, at))
+        assertEquals("Ready", SettingsRules.accountRowBadge(ready, false, 1_000.0, at).text)
+        assertEquals("Not ready", SettingsRules.accountRowBadge(off, false, 1_000.0, at).text)
+        assertEquals("Not signed in", SettingsRules.accountRowBadge(off.copy(status = "Not signed in: run codex login"), false, 1_000.0, at).text)
         // After the limit: the first one is in use again.
         assertEquals("codex", SettingsRules.inUseId(agent, 3_000.0))
     }
@@ -107,5 +110,65 @@ class ProviderAccountsTest {
     @Test fun decodesThePlan() {
         val p = json.decodeFromString(ProviderUsage.serializer(), """{"id":"codex","kind":"codex","name":"OpenAI Codex","ready":true,"status":"","plan":"ChatGPT Plus"}""")
         assertEquals("ChatGPT Plus", p.plan)
+    }
+
+    /** web/provideraccount.test.ts 'capHit': the same cases. */
+    @Test fun capHit() {
+        val now = 1_000.0
+        val usage = listOf(ProviderUsage.Window("Codex", "5h", 82.0, now + 500), ProviderUsage.Window("Codex", "week", 40.0, now + 9_000))
+        val a = provider("codex", "codex").copy(usage = usage)
+        assertNull(SettingsRules.capHit(a, now))
+        assertNull(SettingsRules.capHit(a.copy(cap = AccountUsage.Cap(fiveHour = 90)), now))
+        assertEquals(SettingsRules.CapHit(now + 500), SettingsRules.capHit(a.copy(cap = AccountUsage.Cap(fiveHour = 80)), now))
+        assertEquals(SettingsRules.CapHit(now + 9_000), SettingsRules.capHit(a.copy(cap = AccountUsage.Cap(fiveHour = 80, sevenDay = 40)), now))
+        assertNull(SettingsRules.capHit(provider("codex", "codex").copy(usage = listOf(ProviderUsage.Window("Codex", "5h", 99.0, now - 1)), cap = AccountUsage.Cap(fiveHour = 50)), now))
+        // At its cap: not in use, the next account is; its badge says until when.
+        val capped = a.copy(cap = AccountUsage.Cap(fiveHour = 80))
+        val agent = codex.copy(accounts = listOf(capped, provider("codex-3", "codex")))
+        assertEquals("codex-3", SettingsRules.inUseId(agent, now))
+        assertEquals("At its cap · 03:00", SettingsRules.accountRowBadge(capped, false, now) { "03:00" }.text)
+        assertEquals(now + 500, SettingsRules.rowState(capped, false, now).usableAgain)
+    }
+
+    /** Grok Build on its plan (`subscription`) shows as an account row; with an API key (no `subscription`) it does not. */
+    @Test fun planSignInShowsAccounts() {
+        val p = json.decodeFromString(ProviderUsage.serializer(), """{"id":"grok","kind":"acp","agent":"grok-build","name":"Grok Build","ready":true,"status":"","subscription":true,"plan":"SuperGrok","cap":{"sevenDay":90}}""")
+        assertTrue(p.showsAccounts)
+        assertEquals(90, p.cap?.sevenDay)
+        assertEquals("SuperGrok · Usage cap (week 90 %)", ProviderMenu.accountSub(p))
+        assertFalse(p.copy(subscription = null).showsAccounts)
+        // One account only: no Add account.
+        val v = AccountMenu.Viewer(false, null, false)
+        assertFalse(ProviderMenu.Item.AddAccount in ProviderMenu.accountItems(p, 0, p, v, adds = true) { it })
+    }
+
+    /** Usage cap for whoever manages the account; Check again only while it is limited or at its cap. */
+    @Test fun capAndCheckInTheMenu() {
+        val v = AccountMenu.Viewer(false, null, false)
+        val a = provider("codex", "codex")
+        var items = ProviderMenu.accountItems(a, 0, a, v) { it }
+        assertTrue(ProviderMenu.Item.Cap("") in items)
+        assertFalse(ProviderMenu.Item.CheckAgain in items)
+        assertEquals("Usage cap", ProviderMenu.label(ProviderMenu.Item.Cap("")))
+        val limited = a.copy(limitedUntil = System.currentTimeMillis() + 60_000.0, cap = AccountUsage.Cap(80, 90))
+        items = ProviderMenu.accountItems(limited, 0, limited, v) { it }
+        assertTrue(ProviderMenu.Item.CheckAgain in items)
+        assertEquals("Usage cap (5 h 80 % · week 90 %)", ProviderMenu.label(ProviderMenu.Item.Cap(AccountMenu.capText(limited.cap))))
+        // A shared server: not for someone else's account; the owner may.
+        val shared = limited.copy(accountGrants = listOf(ProviderUsage.AccountGrant("g1", "alice", "alice", listOf("*"))))
+        val bob = ProviderMenu.accountItems(shared, 0, shared, AccountMenu.Viewer(true, "bob", false)) { it }
+        assertFalse(ProviderMenu.Item.CheckAgain in bob)
+        assertFalse(bob.any { it is ProviderMenu.Item.Cap })
+        assertTrue(ProviderMenu.Item.CheckAgain in ProviderMenu.accountItems(shared, 0, shared, AccountMenu.Viewer(true, "alice", false)) { it })
+    }
+
+    /** A task's limit row offers the other agents' usable accounts, not the one the task is on. */
+    @Test fun switchOptions() {
+        val agent = codex.copy(accounts = listOf(provider("codex", "codex"), provider("codex-3", "codex"),
+            provider("codex-4", "codex").copy(limitedUntil = 2_000.0), provider("codex-5", "codex").copy(ready = false)))
+        val list = listOf(provider("claude", "claude"), agent, provider("openrouter", "openrouter"))
+        assertEquals(listOf("codex-3"), SettingsRules.switchOptions(list, "codex", 1_000.0).map { it.account.id })
+        assertEquals(listOf("codex", "codex-3"), SettingsRules.switchOptions(list, null, 1_000.0).map { it.account.id })
+        assertEquals("codex", SettingsRules.switchOptions(list, null, 1_000.0).first().agent.id)
     }
 }

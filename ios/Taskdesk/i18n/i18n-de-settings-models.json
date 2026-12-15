@@ -96,5 +96,7 @@
   "Waiting for sign-in to finish…": "Warte auf den Abschluss der Anmeldung…",
   "Use first": "Zuerst verwenden",
   "Add a Codex account": "Codex-Konto hinzufügen",
-  "Add an Antigravity account": "Antigravity-Konto hinzufügen"
+  "Add an Antigravity account": "Antigravity-Konto hinzufügen",
+  "Limited · {reset}": "Limitiert · {reset}",
+  "At its cap · {reset}": "An der Grenze · {reset}"
 }

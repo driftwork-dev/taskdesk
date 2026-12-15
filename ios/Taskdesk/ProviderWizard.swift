@@ -271,6 +271,10 @@ enum ProviderMenu {
         case useFirst
         /// An account row: sign in one more account of its agent (the add-provider flow with the same kind: codex-N).
         case addAccount
+        /// An account row while it is limited or at its cap: check it again now (POST /api/providers/<id>/check).
+        case checkAgain
+        /// An account row: its usage cap, like a Claude account's (POST /api/providers/<id>/cap); `cap` its text now.
+        case cap(String)
 
         var disabled: Bool {
             switch self {
@@ -334,8 +338,28 @@ enum ProviderMenu {
         out += pick { if case .key = $0 { return true }; return false }
         out += pick { $0 == .sharing }
         out += pick { if case .preferGrant = $0 { return true }; return false }
+        // Like a Claude account: Check again while it is skipped (limited or at its cap), and its usage cap.
+        if managesAccount(a, v) {
+            if a.ready && (a.limit() != nil || a.capHit() != nil) { out.append(.checkAgain) }
+            out.append(.cap(AccountMenu.capText(a.cap)))
+        }
         out += pick { $0 == .remove }
         return out
+    }
+
+    /// Who may change an account's usage cap and check it again (web ModelsPage.tsx `managesAccount`): on a single
+    /// computer always, on a shared server an admin or the person whose sign-in it is (one of its grants is theirs).
+    static func managesAccount(_ a: ProviderUsage, _ v: AccountMenu.Viewer) -> Bool {
+        !v.multiplayer || v.admin || (a.accountGrants ?? []).contains { v.me != nil && $0.owner == v.me }
+    }
+
+    /// An account row's second line, like a Claude account's: the plan and the usage cap.
+    static func accountSub(_ a: ProviderUsage) -> String {
+        var parts: [String] = []
+        if let p = a.plan, !p.isEmpty { parts.append(p) }
+        let c = AccountMenu.capText(a.cap)
+        if !c.isEmpty { parts.append(tr("Usage cap ({cap})", ["cap": c])) }
+        return parts.joined(separator: " · ")
     }
 
     static func items(
@@ -394,6 +418,8 @@ enum ProviderMenu {
         case .remove: return tr("Remove")
         case .useFirst: return tr("Use first")
         case .addAccount: return tr("Add account")
+        case .checkAgain: return tr("Check again")
+        case .cap(let c): return c.isEmpty ? tr("Usage cap") : tr("Usage cap ({cap})", ["cap": c])
         }
     }
 

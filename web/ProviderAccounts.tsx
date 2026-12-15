@@ -14,16 +14,19 @@ import { LimitBars, resetText } from './dialogs.tsx';
 import { ProviderCard } from './ProviderCard.tsx';
 import { type Item } from './RowMenu.tsx';
 import { providerLimit, providerWins } from './vendors.ts';
-import { accountLabel, firstInOrder, movedOrder } from './provideraccount.ts';
+import { accountLabel, capHit, firstInOrder, movedOrder } from './provideraccount.ts';
+import { capText } from './CapForm.tsx';
 import { useT } from './i18n.ts';
 
 /** Kinds whose sign-ins are accounts of one agent (server/providers.ts accountOf). */
 export const ACCOUNT_KINDS = new Set(['codex', 'antigravity']);
 
 /** Whether a provider shows as account rows (ProviderAccounts) instead of a provider card: Codex and Antigravity
- *  signed in with a subscription, one account or several. An API key instead of a sign-in keeps its provider card. */
-export const showsAccounts = (p: { kind: string; accounts?: unknown[]; status?: string; key?: string; ready?: boolean }) =>
-  ACCOUNT_KINDS.has(p.kind) && ((p.accounts?.length ?? 0) > 1 || !/API key/i.test(p.status ?? ''));
+ *  signed in with a subscription, one account or several, and Grok Build on its plan. An API key instead of a sign-in keeps its provider card. */
+export const showsAccounts = (p: { kind: string; accounts?: unknown[]; status?: string; key?: string; ready?: boolean; subscription?: boolean }) =>
+  (ACCOUNT_KINDS.has(p.kind) && ((p.accounts?.length ?? 0) > 1 || !/API key/i.test(p.status ?? ''))) ||
+  // An ACP agent signed in with a plan (Grok Build with SuperGrok or X Premium): one account row, like Claude's.
+  (p.kind === 'acp' && !!p.subscription);
 
 /** The heading button's text: "Add a Codex account", "Add an Antigravity account". */
 export const addAccountLabel = (kind: string, tr: (s: string) => string) => (kind === 'antigravity' ? tr('Add an Antigravity account') : tr('Add a Codex account'));
@@ -39,8 +42,12 @@ export function ProviderAccounts({
   items,
   more,
   card,
+  idle = false,
 }: {
   provider: ProviderStatus;
+  /** New tasks are pinned to another agent: the account they would take reads "Signed in" instead of "In use", like
+   *  the Claude account in ⇧A. */
+  idle?: boolean;
   /** Accounts whose sign-in just finished and whose status is on the way. */
   checking?: string[];
   canRemove: boolean;
@@ -60,12 +67,13 @@ export function ProviderAccounts({
   // One sign-in only: that one row, like a single Claude account.
   const list = provider.accounts?.length ? provider.accounts : [provider];
   const ids = list.map((a) => a.id);
-  // The account a new task takes: the first ready one with room.
-  const next = list.find((a) => a.ready && !providerLimit(a));
+  // The account a new task takes: the first ready one with room under its limit and its usage cap.
+  const next = list.find((a) => a.ready && !providerLimit(a) && !capHit(a));
   return (
     <>
       {list.map((a, i) => {
         const limit = a.ready ? providerLimit(a) : null;
+        const capped = a.ready && !limit ? capHit(a) : null;
         const isChecking = !a.ready && checking.includes(a.id);
         const canSignIn = !!(onSignIn && a.loginCommand && signsIn(a));
         const menu: Item[] = [
@@ -95,13 +103,15 @@ export function ProviderAccounts({
                 <Badge tone="bad">{/^not signed in/i.test(a.status) ? tr('Not signed in') : tr('Not ready')}</Badge>
               ) : limit ? (
                 <Badge tone="bad">{limit.resetsAt ? tr('Limited · {reset}', { reset: resetText(limit.resetsAt) }) : tr('Limited')}</Badge>
+              ) : capped ? (
+                <Badge tone="bad">{capped.until ? tr('At its cap · {reset}', { reset: resetText(capped.until) }) : tr('At its cap')}</Badge>
               ) : a === next ? (
-                <Badge tone="now">{tr('In use')}</Badge>
+                <Badge tone={idle ? undefined : 'now'}>{idle ? tr('Signed in') : tr('In use')}</Badge>
               ) : (
                 <Badge tone="ok">{tr('Ready')}</Badge>
               )
             }
-            sub={a.plan}
+            sub={[a.plan, a.cap && capText(a.cap) ? tr('Usage cap ({cap})', { cap: capText(a.cap) }) : ''].filter(Boolean).join(' · ') || undefined}
             note={
               !a.ready && !isChecking ? (
                 canSignIn ? (

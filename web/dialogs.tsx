@@ -11,7 +11,7 @@ import { Badge, Button, Empty, InfoTip, Notice, Progress, Shimmer, Skeleton, Kbd
 import { api, logoKey, signsIn, type Account, type Fallback, type Model, type ProviderKind, type ProviderStatus, type ProviderStub, type ServerAccount, type Task, type Use, type UsageWindow } from './api.ts';
 import { record, recordCant } from './undo.ts';
 import { ModelPicker } from './ModelPicker.tsx';
-import { AUTO_PICK, modelName, refreshModels, setCachedUse, useModels } from './Models.tsx';
+import { AUTO_PICK, isAutoPick, modelName, refreshModels, setCachedUse, useModels } from './Models.tsx';
 import { amAdmin, isMultiplayer } from './team.ts';
 import type { ReactNode } from 'react';
 import { at, DAY, nextWeekday, suggestWhen, tomorrowAt } from './when.ts';
@@ -28,7 +28,7 @@ import { SubscriptionOrder, type OrderHandle } from './SubscriptionOrder.tsx';
 import { serverText, uiLocale, t, useT, whenAt } from './i18n.ts';
 import { useConfirm } from './ConfirmDialog.tsx';
 import { inOverlay } from './typing.ts';
-import { accountLabel, firstInOrder, statusLoader } from './provideraccount.ts';
+import { accountLabel, agentIdOf, firstInOrder, statusLoader } from './provideraccount.ts';
 import { ProviderAccounts, addAccountLabel, showsAccounts } from './ProviderAccounts.tsx';
 
 const inElectron = navigator.userAgent.includes('Electron');
@@ -530,8 +530,11 @@ export function AccountSwitch({
       else if (e.key === 'c' && !server) setChrome((c) => !c);
       else if (e.key === 'o' && !providersOnly) orderRef.current?.toggle();
       else if (e.key === 'a') setAdding(true);
-      else if (e.key === 'u' && (prov ? accountKinds.includes(prov.kind) : accountAgents.length > 0)) setAdding(prov && accountKinds.includes(prov.kind) ? prov.kind : accountAgents.length === 1 ? accountAgents[0].kind : true);
+      // N adds an account in the section under the keyboard: another Codex or Antigravity sign-in on its rows, else a
+      // Claude account (one key for every agent with accounts).
+      else if (e.key === 'n' && prov && accountKinds.includes(prov.kind)) setAdding(prov.kind);
       else if (e.key === 'n' && canAddAccount) setNewEmail('');
+      else if (e.key === 'n' && accountAgents.length > 0) setAdding(accountAgents.length === 1 ? accountAgents[0].kind : true);
       else if (e.key === 'y' && prov?.key) terminal(prov, 'key');
       else if (e.key === 's' && cur?.type === 'pacct' && cur.a.loginCommand) terminal(cur.a, 'login');
       else if (e.key === 's' && prov?.loginCommand && !prov.accounts) terminal(prov, 'login');
@@ -571,6 +574,8 @@ export function AccountSwitch({
   let n = 0;
   const num = () => ++n;
   const admin = amAdmin();
+  // New tasks are pinned to another agent's model (not Automatic): this agent's account in use reads "Signed in".
+  const pinnedElsewhere = (agent: string) => !!use && !isAutoPick(use) && agentIdOf(use.provider, providers) !== agent;
   /** A card's status badge (T3 Code's provider cards: every card says whether it works). */
   const accountBadge = (a: Account) =>
     a.expired ? (
@@ -580,7 +585,7 @@ export function AccountSwitch({
         {tr('Limited')} · {resetText(a.limitedUntil)}
       </Badge>
     ) : a.active ? (
-      <Badge tone={use ? undefined : 'now'}>{use ? tr('Signed in') : tr('In use')}</Badge>
+      <Badge tone={pinnedElsewhere('claude') ? undefined : 'now'}>{pinnedElsewhere('claude') ? tr('Signed in') : tr('In use')}</Badge>
     ) : (
       <Badge tone="ok">{tr('Ready')}</Badge>
     );
@@ -699,7 +704,7 @@ export function AccountSwitch({
             <span>{tr(sec.label)}</span>
             {/* Like "Add a Claude account": an agent that signs in with accounts (Codex, Antigravity) adds one here. */}
             {!sec.loading && sec.list.filter((p) => accountKinds.includes(p.kind)).slice(0, 1).map((p) => (
-              <Button key={p.id} variant="ghost" size="sm" icon={<I.plus />} kbd="U" onClick={() => setAdding(p.kind)} tip={tr('Sign in to one more account · U')}>
+              <Button key={p.id} variant="ghost" size="sm" icon={<I.plus />} kbd="N" onClick={() => setAdding(p.kind)} tip={tr('Sign in to one more account · N')}>
                 {addAccountLabel(p.kind, tr)}
               </Button>
             ))}
@@ -728,11 +733,12 @@ export function AccountSwitch({
                   <Fragment key={p.id}>
                     <ProviderAccounts
                       provider={p}
+                      idle={pinnedElsewhere(p.id)}
                       checking={checkingIds}
                       canRemove={admin}
                       items={() => [
                         ...(p.ready ? [{ label: tr('Choose a model'), keys: '↵', run: () => pickProvider(p) }] : []),
-                        ...(accountKinds.includes(p.kind) ? [{ label: tr('Add account'), keys: 'U', run: () => setAdding(p.kind) }] : []),
+                        ...(accountKinds.includes(p.kind) ? [{ label: tr('Add account'), keys: 'N', run: () => setAdding(p.kind) }] : []),
                         ...(p.key ? [{ label: p.ready && !/sign|ChatGPT/i.test(p.status) ? tr('Replace key') : tr('Enter key'), keys: 'Y', run: () => terminal(p, 'key') }] : []),
                       ]}
                       card={() => {
@@ -791,7 +797,7 @@ export function AccountSwitch({
                   keys={[
                     ...(p.ready ? [['↵', tr('choose a model')] as KeyHint] : []),
                     ...(p.loginCommand ? [['S', loginLabel] as KeyHint] : []),
-                    ...(accountKinds.includes(p.kind) ? [['U', tr('add account')] as KeyHint] : []),
+                    ...(accountKinds.includes(p.kind) ? [['N', tr('add account')] as KeyHint] : []),
                     ...(p.key ? [['Y', keyLabel] as KeyHint] : []),
                     ...(admin ? [['⌫', tr('remove')] as KeyHint] : []),
                   ]}

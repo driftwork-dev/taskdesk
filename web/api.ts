@@ -290,6 +290,10 @@ export type ProviderStatus = {
   emailReported?: boolean;
   /** The subscription in words ("ChatGPT Plus"), where the sign-in reports it. */
   plan?: string;
+  /** An ACP agent signed in with a plan instead of an API key (Grok Build): it shows as an account row. */
+  subscription?: boolean;
+  /** A Codex or Antigravity account's usage cap (whole percents), like a Claude account's. */
+  cap?: UsageCap;
   id: string;
   kind: ProviderKind;
   name: string;
@@ -838,6 +842,8 @@ const rawApi = {
   updateProvider: (id: string, body: { name?: string; baseUrl?: string; key?: string; keyless?: boolean; models?: string[]; loop?: boolean }) => call<ProviderStatus>('POST', `/api/providers/${id}`, body),
   removeProvider: (id: string) => call('POST', `/api/providers/${id}/delete`, {}),
   providerAccountOrder: (id: string, order: string[]) => call<{ ok: boolean }>('POST', `/api/providers/${encodeURIComponent(id)}/account-order`, { order }),
+  providerCap: (id: string, cap: UsageCap) => call<{ ok: boolean; cap: UsageCap | null }>('POST', `/api/providers/${encodeURIComponent(id)}/cap`, cap),
+  providerCheck: (id: string) => call<ProviderStatus>('POST', `/api/providers/${encodeURIComponent(id)}/check`, {}),
   providerAccountSharing: (provider: string, accountId: string, change: { owner?: string; sharedWith?: string[] }) =>
     call<{ ok: boolean }>('POST', `/api/providers/${encodeURIComponent(provider)}/sharing`, { accountId, ...change }),
   providerEmail: (id: string, email: string) => call('POST', `/api/providers/${id}/email`, { email }),

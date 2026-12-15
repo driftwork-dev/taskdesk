@@ -222,10 +222,6 @@ object AccountRules {
     /** "Sign in again" (Taskdesk's automatic re-login): a known account whose login Claude refused. */
     fun canRelogin(a: AccountUsage): Boolean = a.id != null && rejected(a)
 
-    fun stateLabel(a: AccountUsage): String = when (a.effectiveState()) {
-        "limited" -> tr("Limited"); "problem" -> tr("Skipped"); "rejected" -> tr("Token rejected"); "no-token" -> tr("No token")
-        else -> if (a.active == true) tr("In use") else "OK"
-    }
 
     fun lede(login: Boolean): String =
         if (login) tr("The Claude login expired. Sign it in again or use another account, then reply to go on.")

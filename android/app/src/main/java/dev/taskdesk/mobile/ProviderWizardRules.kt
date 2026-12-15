@@ -196,6 +196,10 @@ object ProviderMenu {
         data object UseFirst : Item()
         /** An account row: sign in one more account of its agent (the add-provider flow with the same kind: codex-N). */
         data object AddAccount : Item()
+        /** An account row while it is limited or at its cap: check it again now (POST /api/providers/<id>/check). */
+        data object CheckAgain : Item()
+        /** An account row: its usage cap, like a Claude account's (POST /api/providers/<id>/cap); [cap] its text now. */
+        data class Cap(val cap: String) : Item()
     }
 
     fun canEdit(v: AccountMenu.Viewer): Boolean = !v.multiplayer || v.admin
@@ -239,8 +243,24 @@ object ProviderMenu {
         out += base.filterIsInstance<Item.Key>()
         out += base.filter { it == Item.Sharing }
         out += base.filterIsInstance<Item.PreferGrant>()
+        // Like a Claude account: Check again while it is skipped (limited or at its cap), and its usage cap.
+        if (managesAccount(a, viewer)) {
+            if (a.ready && (SettingsRules.limit(a) != null || SettingsRules.capHit(a) != null)) out += Item.CheckAgain
+            out += Item.Cap(AccountMenu.capText(a.cap))
+        }
         out += base.filter { it == Item.Remove }
         return out
+    }
+
+    /** Who may change an account's usage cap and check it again (web ModelsPage.tsx `managesAccount`): on a single
+     *  computer always, on a shared server an admin or the person whose sign-in it is (one of its grants is theirs). */
+    fun managesAccount(a: ProviderUsage, v: AccountMenu.Viewer): Boolean =
+        !v.multiplayer || v.admin || a.accountGrants.orEmpty().any { v.me != null && it.owner == v.me }
+
+    /** An account row's second line, like a Claude account's: the plan and the usage cap. */
+    fun accountSub(a: ProviderUsage): String {
+        val c = AccountMenu.capText(a.cap)
+        return listOfNotNull(a.plan?.takeIf { it.isNotBlank() }, c.takeIf { it.isNotEmpty() }?.let { tr("Usage cap ({cap})", "cap" to it) }).joinToString(" · ")
     }
 
     fun items(
@@ -297,6 +317,8 @@ object ProviderMenu {
         Item.Remove -> tr("Remove")
         Item.UseFirst -> tr("Use first")
         Item.AddAccount -> tr("Add account")
+        Item.CheckAgain -> tr("Check again")
+        is Item.Cap -> if (item.cap.isEmpty()) tr("Usage cap") else tr("Usage cap ({cap})", "cap" to item.cap)
     }
 
     fun editBody(name: String, baseUrl: String, key: String, keyless: Boolean, models: String, provider: ProviderUsage): Map<String, Any?> {

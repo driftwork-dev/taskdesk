@@ -458,7 +458,7 @@ export function allowed(method: string, parts: string[]): boolean {
   // and one-time code, and send the code Google shows (providersignin.ts; only the person who started it).
   if (parts[1] === 'providers' && parts.length === 3) return parts[2] === 'catalog' ? method === 'GET' : method === 'POST';
   if (parts[1] === 'providers' && parts.length === 4 && parts[3] === 'status') return method === 'GET';
-  if (parts[1] === 'providers' && parts.length === 4 && ['delete', 'email', 'login', 'account-order'].includes(parts[3])) return method === 'POST';
+  if (parts[1] === 'providers' && parts.length === 4 && ['delete', 'email', 'login', 'account-order', 'cap', 'check'].includes(parts[3])) return method === 'POST';
   if (parts[1] === 'providers' && parts.length === 5 && parts[3] === 'login') return method === 'GET';
   if (parts[1] === 'providers' && parts.length === 6 && parts[3] === 'login' && parts[5] === 'code') return method === 'POST';
   // Adding a Claude account (or signing one in again) from the phone, as on the web's Team page: start the sign-in,

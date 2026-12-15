@@ -32,6 +32,7 @@ import { agentEnvOf, agentKeyNames, agentStoreKey, loginMethodsOf, type LoginMet
 import { tierModels, type TierModel } from './fallback.ts';
 import { openModel } from './openmodels.ts';
 import { claudeOptions, codexOptions, type OptionDescriptor } from '../web/modeloptions.ts';
+import { kitDir } from './github.ts';
 import { AGENTS, agentSpec, learnedOptions, sessionModels, sessionOptions, type AcpSession, type AcpAgentSpec } from './acpagents.ts';
 import { acpBin, acpLoginCommand, authMethodsOf, learnedAll, mayProbe, notInstalled, probe } from './acpprobe.ts';
 
@@ -54,6 +55,9 @@ export type Provider = {
   keyless?: boolean;
   /** Kind `acp`: which agent (an id of acpagents.ts AGENTS, the ACP registry's id). */
   agent?: string;
+  /** A Codex or Antigravity account's usage cap, like a Claude account's (fallback.ts overWindowCap): Taskdesk uses it
+   *  only up to these percents of its windows and moves new tasks to the next account. */
+  cap?: { fiveHour?: number | null; sevenDay?: number | null };
 };
 /** `options`: what the model lets the person set besides itself (reasoning, speed, …; web/modeloptions.ts). */
 export type Model = { provider: string; id: string; label: string; isDefault?: boolean; options?: OptionDescriptor[] };
@@ -64,6 +68,8 @@ export type ProviderStatus = Provider & {
   /** The subscription the sign-in reports, in words ("ChatGPT Plus"; Codex `planType`, planName): the subtitle of an
    *  account row, like a Claude account's plan. */
   plan?: string;
+  /** An ACP agent signed in with a plan instead of an API key (Grok Build): it shows as an account row. */
+  subscription?: boolean;
   emailReported?: boolean;
   accountGrants?: ProviderAccountGrant[];
   accountOrder?: string[];
@@ -343,7 +349,11 @@ const demoFresh = new Set<string>();
 export const demoPending = (id: string) => DEMO && demoFresh.has(id);
 export const demoSignIn = (id: string) => void demoFresh.delete(id);
 
-export function updateProvider(id: string, patch: Partial<Pick<Provider, 'name' | 'baseUrl' | 'key' | 'models' | 'loop' | 'keyless'>>, person?: string | null): Provider {
+/** A sign-in that takes a usage cap and Check again like a Claude account: Codex, Antigravity, and an ACP agent with a
+ *  plan (Grok Build). */
+export const takesCap = (p: Pick<Provider, 'kind' | 'agent'>) => p.kind === 'codex' || p.kind === 'antigravity' || (p.kind === 'acp' && !!agentSpec(p.agent)?.plan);
+
+export function updateProvider(id: string, patch: Partial<Pick<Provider, 'name' | 'baseUrl' | 'key' | 'models' | 'loop' | 'keyless'>> & { cap?: Provider['cap'] | null }, person?: string | null): Provider {
   const list = loadSaved();
   const i = list.findIndex((p) => p.id === id);
   if (i < 0) throw new Error('Unknown provider.');
@@ -365,6 +375,11 @@ export function updateProvider(id: string, patch: Partial<Pick<Provider, 'name' 
     const c = checked(next.kind, patch.baseUrl ?? list[i].baseUrl, patch.key ?? list[i].key, !!next.keyless);
     next.baseUrl = c.baseUrl || undefined;
     next.key = c.key || undefined;
+  }
+  if (patch.cap !== undefined) {
+    if (!takesCap(next)) throw new Error('Only subscription accounts (Codex, Antigravity, Grok Build) take a usage cap.');
+    if (patch.cap) next.cap = patch.cap;
+    else delete next.cap;
   }
   if (patch.models) next.models = patch.models.map((m) => m.trim()).filter((m, j, a) => (m || next.kind === 'codex' || next.kind === 'antigravity' || next.kind === 'acp') && a.indexOf(m) === j);
   if (next.baseUrl !== list[i].baseUrl || next.key !== list[i].key || next.keyless !== list[i].keyless) providerShares.forget(id);
@@ -949,6 +964,49 @@ export function providerEmail(value: unknown): string | undefined {
   return typeof value === 'string' && value.length <= 254 && /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(value) ? value : undefined;
 }
 
+/** The email of a Codex, Antigravity or Grok sign-in as its status last reported it (or the person typed it): the
+ *  Usage page names a subscription by it, like a Claude account (routes/usage.ts). Memory only. */
+const seenEmails = new Map<string, string>();
+export const noteAccountEmail = (person: string | null | undefined, id: string, email: string) => void seenEmails.set(`${person ?? ''}\0${id}`, email);
+export const accountEmailOf = (person: string | null | undefined, id: string): string | undefined =>
+  seenEmails.get(`${person ?? ''}\0${id}`) ?? providerEmail(getSettings(person).providerEmails?.[id]);
+
+/** The Google AI plan of one Antigravity sign-in ("Google AI Pro"), per person and account, like a Codex account's
+ *  ChatGPT plan: the kit's `googlePlan` (kit/lib/plans.mjs, Google's own loadCodeAssist `paidTier`) run in that
+ *  account's home (the run-as wrapper's `--account` on a shared server). Cached 6 h, a failed read keeps the last one.
+ *  `googlePlanCached` is what a status shows without waiting; it starts a read when the cache is old. */
+const googlePlans = new Map<string, { plan: { id: string; name: string } | null; at: number; pending?: Promise<{ id: string; name: string } | null> }>();
+export async function googleAccountPlan(person: string | null | undefined, account?: string): Promise<{ id: string; name: string } | null> {
+  const key = `${person ?? ''}\0${account ?? ''}`;
+  const c = googlePlans.get(key);
+  if (c && Date.now() - c.at < 6 * 3_600_000) return c.plan;
+  if (c?.pending) return c.pending;
+  const read = async (): Promise<{ id: string; name: string } | null> => {
+    if (!perPerson()) {
+      if (account) return null; // another Antigravity account runs on a shared server only (accountProblem)
+      const { googlePlan } = await import('../kit/lib/plans.mjs');
+      return (await googlePlan()) as { id: string; name: string } | null;
+    }
+    const lib = JSON.stringify(path.join(kitDir(), 'lib', 'plans.mjs'));
+    const script = `import(${lib}).then((m) => m.googlePlan()).then((p) => process.stdout.write(JSON.stringify(p ?? null))).catch(() => { process.exitCode = 1; });`;
+    const r = await cliRun('pty', null, ['-c', 'exec node -e ' + shq(script)], person, 45_000, undefined, account);
+    if (!r.ok) throw new Error('no plan');
+    const line = r.out.trim().split('\n').pop() ?? 'null';
+    const j = JSON.parse(line) as { id?: unknown; name?: unknown } | null;
+    return j && typeof j.id === 'string' && j.id ? { id: j.id, name: typeof j.name === 'string' && j.name ? j.name : j.id } : null;
+  };
+  const pending = read()
+    .then((plan) => (googlePlans.set(key, { plan, at: Date.now() }), plan))
+    .catch(() => (googlePlans.set(key, { plan: c?.plan ?? null, at: Date.now() - 5 * 3_600_000 }), c?.plan ?? null));
+  googlePlans.set(key, { plan: c?.plan ?? null, at: c?.at ?? 0, pending });
+  return pending;
+}
+export function googlePlanCached(person: string | null | undefined, account?: string): string | undefined {
+  const c = googlePlans.get(`${person ?? ''}\0${account ?? ''}`);
+  if (!c || (!c.pending && Date.now() - c.at >= 6 * 3_600_000)) void googleAccountPlan(person, account);
+  return c?.plan?.name ?? undefined;
+}
+
 export async function googleAccountEmail(person: string | null | undefined, account?: string): Promise<string | undefined> {
   const script = `
     const fs = require('node:fs');
@@ -1253,19 +1311,23 @@ export function refreshSignInModels(p: Provider, person?: string | null) {
 }
 
 /** An ACP provider's status: installed, signed in (its own check, else one short session), its models. */
-async function acpStatus(p: Provider, spec: AcpAgentSpec, base: Omit<ProviderStatus, 'ready' | 'status'>, person: string | null | undefined): Promise<ProviderStatus> {
+async function acpStatus(p: Provider, spec: AcpAgentSpec, base0: Omit<ProviderStatus, 'ready' | 'status'>, person: string | null | undefined): Promise<ProviderStatus> {
+  // A plan sign-in (Grok Build with SuperGrok or X Premium), signed in or not, shows as an account row like a Claude,
+  // Codex or Antigravity account: its plan, usage and cap (fallback.ts isSubscription). An API key keeps its card.
+  const keyEnv = agentKeyEnv(p, person);
+  const base = { ...base0, ...(spec.plan && !keyEnv ? { subscription: true } : {}) };
   if (!acpBin(spec)) return { ...base, ready: false, status: notInstalled(spec) };
   const loginCommand = acpLoginCommand(spec);
   // The probe may have learned the agent's own sign-in methods (`initialize.authMethods`).
   const loginMethods = loginMethodsOf(p, place(), { acp: loginCommand, acpStart: acpStart(spec), acpAuth: authMethodsOf(spec.id, person) });
   // A shared server starts the agent as a person only once they use it (signed in, added it, ran a task on it).
   if (!mayProbe(spec, person)) return { ...base, loginMethods, ready: false, status: `Not checked yet: sign in to ${spec.label} first`, ...(loginCommand ? { loginCommand } : {}) };
-  const r = await probe(spec, person, undefined, agentKeyEnv(p, person));
+  const r = await probe(spec, person, undefined, keyEnv);
   dropModels(p.id);
   if (r.ok) {
     const models = r.models.length ? ` · ${r.models.length} model${r.models.length === 1 ? '' : 's'}` : '';
     const usage = r.plan?.usage ?? [];
-    return { ...base, loginMethods, ready: true, status: `Signed in${r.plan?.tier ? ` · ${r.plan.tier}` : ''}${models}`, ...(loginCommand ? { loginCommand } : {}), ...(usage.length ? { usage } : {}) };
+    return { ...base, loginMethods, ready: true, status: `Signed in${r.plan?.tier ? ` · ${r.plan.tier}` : ''}${models}`, ...(loginCommand ? { loginCommand } : {}), ...(usage.length ? { usage } : {}), ...(r.plan?.tier ? { plan: r.plan.tier } : {}) };
   }
   return { ...base, loginMethods, ready: false, status: r.signedOut ? `Not signed in: ${spec.hint}` : `${spec.label} does not start: ${r.error ?? 'no answer'}`, ...(loginCommand ? { loginCommand } : {}) };
 }
@@ -1468,7 +1530,8 @@ async function computeProviderStatus(p: Provider, person?: string | null): Promi
     const models = googleModels(parseModels(r.out));
     if (r.ok && models.length) {
       const usage = u.ok ? googleUsage(parseUsage(u.out)) : [];
-      return { ...base, email: key ? undefined : await googleAccountEmail(person, account), ready: true, status: 'Signed in with Google', loginCommand: login, ...(usage.length ? { usage } : {}) };
+      const plan = keyEnv ? undefined : googlePlanCached(person, account);
+      return { ...base, email: key ? undefined : await googleAccountEmail(person, account), ...(plan ? { plan } : {}), ready: true, status: 'Signed in with Google', loginCommand: login, ...(usage.length ? { usage } : {}) };
     }
     const shared = wrapperHasSharedFrom() ? sharedGrantFor(p, person) : null;
     if (shared) {
@@ -1477,7 +1540,8 @@ async function computeProviderStatus(p: Provider, person?: string | null): Promi
       const smodels = googleModels(parseModels(sr.out));
       if (sr.ok && smodels.length) {
         const usage = su.ok ? googleUsage(parseUsage(su.out)) : [];
-        return { ...base, email: sKeyEnv ? undefined : await googleAccountEmail(shared.source, account), ready: true, sharedFrom: shared.source, status: 'Signed in with Google', loginCommand: login, ...(usage.length ? { usage } : {}) };
+        const splan = sKeyEnv ? undefined : googlePlanCached(shared.source, account);
+        return { ...base, email: sKeyEnv ? undefined : await googleAccountEmail(shared.source, account), ...(splan ? { plan: splan } : {}), ready: true, sharedFrom: shared.source, status: 'Signed in with Google', loginCommand: login, ...(usage.length ? { usage } : {}) };
       }
     }
     refreshSignInModels(p, person);

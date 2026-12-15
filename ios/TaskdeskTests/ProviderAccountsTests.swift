@@ -93,13 +93,17 @@ final class ProviderAccountsTests: XCTestCase {
         limited.limitedUntil = 2_000
         agent.accounts = [limited, provider("codex-3", kind: "codex", email: "b@example.com"), provider("codex-4", kind: "codex", ready: false)]
         XCTAssertEqual(agent.inUseId(now: 1_000), "codex-3")
-        XCTAssertEqual(ProviderUsage.accountBadge(limited, inUse: false, now: 1_000).text, "Limited")
-        XCTAssertTrue(ProviderUsage.accountBadge(limited, inUse: false, now: 1_000).bad)
-        let use = ProviderUsage.accountBadge(agent.accounts![1], inUse: true, now: 1_000)
+        let at = { (_: Double) in "03:00" }
+        XCTAssertEqual(ProviderUsage.accountBadge(limited, inUse: false, now: 1_000, reset: at).text, "Limited · 03:00")
+        XCTAssertTrue(ProviderUsage.accountBadge(limited, inUse: false, now: 1_000, reset: at).bad)
+        let use = ProviderUsage.accountBadge(agent.accounts![1], inUse: true, now: 1_000, reset: at)
         XCTAssertEqual(use.text, "In use")
         XCTAssertTrue(use.strong)
-        XCTAssertEqual(ProviderUsage.accountBadge(agent.accounts![1], inUse: false, now: 1_000).text, "Ready")
-        XCTAssertEqual(ProviderUsage.accountBadge(agent.accounts![2], inUse: false, now: 1_000).text, "Not ready")
+        XCTAssertEqual(ProviderUsage.accountBadge(agent.accounts![1], inUse: false, now: 1_000, reset: at).text, "Ready")
+        XCTAssertEqual(ProviderUsage.accountBadge(agent.accounts![2], inUse: false, now: 1_000, reset: at).text, "Not ready")
+        var signedOut = provider("codex-5", kind: "codex", ready: false)
+        signedOut.status = "Not signed in: run codex login"
+        XCTAssertEqual(ProviderUsage.accountBadge(signedOut, inUse: false, now: 1_000, reset: at).text, "Not signed in")
         // After the limit: the first one is in use again.
         XCTAssertEqual(agent.inUseId(now: 3_000), "codex")
     }
@@ -107,5 +111,105 @@ final class ProviderAccountsTests: XCTestCase {
     func testDecodesThePlan() throws {
         let p = try JSONDecoder().decode(ProviderUsage.self, from: Data(#"{"id":"codex","kind":"codex","name":"OpenAI Codex","ready":true,"status":"","plan":"ChatGPT Plus"}"#.utf8))
         XCTAssertEqual(p.plan, "ChatGPT Plus")
+    }
+
+    /// web/provideraccount.test.ts 'capHit': the same cases.
+    func testCapHit() {
+        let now = 1_000.0
+        var a = provider("codex", kind: "codex")
+        a.usage = [.init(group: "Codex", window: "5h", pct: 82, resetsAt: now + 500), .init(group: "Codex", window: "week", pct: 40, resetsAt: now + 9_000)]
+        XCTAssertNil(a.capHit(now: now))
+        a.cap = AccountUsage.Cap(fiveHour: 90)
+        XCTAssertNil(a.capHit(now: now))
+        a.cap = AccountUsage.Cap(fiveHour: 80)
+        XCTAssertEqual(a.capHit(now: now), ProviderUsage.CapHit(until: now + 500))
+        a.cap = AccountUsage.Cap(fiveHour: 80, sevenDay: 40)
+        XCTAssertEqual(a.capHit(now: now), ProviderUsage.CapHit(until: now + 9_000))
+        var past = provider("codex", kind: "codex")
+        past.usage = [.init(group: "Codex", window: "5h", pct: 99, resetsAt: now - 1)]
+        past.cap = AccountUsage.Cap(fiveHour: 50)
+        XCTAssertNil(past.capHit(now: now))
+        // At its cap: not in use, the next account is; its badge says until when.
+        var agent = codex
+        var capped = provider("codex", kind: "codex")
+        capped.usage = a.usage
+        capped.cap = AccountUsage.Cap(fiveHour: 80)
+        agent.accounts = [capped, provider("codex-3", kind: "codex")]
+        XCTAssertEqual(agent.inUseId(now: now), "codex-3")
+        XCTAssertEqual(ProviderUsage.accountBadge(capped, inUse: false, now: now, reset: { _ in "03:00" }).text, "At its cap · 03:00")
+        XCTAssertEqual(AccountRowState.of(capped, inUse: false, now: now).usableAgain, now + 500)
+    }
+
+    /// One badge set for the Claude rows too (web ModelsPage.tsx accountState).
+    func testClaudeRowState() {
+        var a = AccountUsage(email: "a@example.com")
+        a.state = "ok"
+        a.mayUse = true
+        XCTAssertEqual(AccountRowState.of(a), .ready)
+        a.active = true
+        XCTAssertEqual(AccountRowState.of(a), .inUse)
+        XCTAssertEqual(AccountRowState.of(a).badge(reset: { _ in "" })?.strong, true)
+        a.state = "limited"; a.limitedUntil = 5
+        XCTAssertEqual(AccountRowState.of(a), .limited(5))
+        XCTAssertEqual(AccountRowState.of(a).badge(reset: { _ in "Fri 03:00" })?.text, "Limited · Fri 03:00")
+        a.state = "capped"; a.capped = AccountUsage.Capped(window: "fiveHour", until: nil)
+        XCTAssertEqual(AccountRowState.of(a).badge(reset: { _ in "" })?.text, "At its cap")
+        a.state = "problem"
+        XCTAssertEqual(AccountRowState.of(a).badge(reset: { _ in "" })?.text, "Skipped")
+        a.state = "rejected"
+        XCTAssertEqual(AccountRowState.of(a).badge(reset: { _ in "" })?.text, "Token rejected")
+        a.expired = true
+        XCTAssertEqual(AccountRowState.of(a).badge(reset: { _ in "" })?.text, "Sign-in expired")
+        var other = AccountUsage(email: "b@example.com")
+        other.state = "ok"; other.mayUse = false
+        XCTAssertNil(AccountRowState.of(other).badge(reset: { _ in "" }))
+    }
+
+    /// Grok Build on its plan (`subscription`) shows as an account row; with an API key (no `subscription`) it does not.
+    func testPlanSignInShowsAccounts() throws {
+        let p = try JSONDecoder().decode(ProviderUsage.self, from: Data(#"{"id":"grok","kind":"acp","agent":"grok-build","name":"Grok Build","ready":true,"status":"","subscription":true,"plan":"SuperGrok","cap":{"sevenDay":90}}"#.utf8))
+        XCTAssertTrue(p.showsAccounts)
+        XCTAssertEqual(p.cap?.sevenDay, 90)
+        XCTAssertEqual(ProviderMenu.accountSub(p), "SuperGrok · Usage cap (week 90 %)")
+        var key = p
+        key.subscription = nil
+        XCTAssertFalse(key.showsAccounts)
+        // One account only: no Add account.
+        let v = AccountMenu.Viewer(multiplayer: false, me: nil, admin: false)
+        XCTAssertFalse(ProviderMenu.accountItems(p, pos: 0, agent: p, viewer: v, personName: { $0 }, adds: true).contains(.addAccount))
+    }
+
+    /// Usage cap for everyone who manages the account; Check again only while it is limited or at its cap.
+    func testCapAndCheckInTheMenu() {
+        let v = AccountMenu.Viewer(multiplayer: false, me: nil, admin: false)
+        var a = provider("codex", kind: "codex")
+        var items = ProviderMenu.accountItems(a, pos: 0, agent: a, viewer: v, personName: { $0 })
+        XCTAssertTrue(items.contains(.cap("")))
+        XCTAssertFalse(items.contains(.checkAgain))
+        XCTAssertEqual(ProviderMenu.label(.cap("")), "Usage cap")
+        a.limitedUntil = Date().timeIntervalSince1970 * 1000 + 60_000
+        a.cap = AccountUsage.Cap(fiveHour: 80, sevenDay: 90)
+        items = ProviderMenu.accountItems(a, pos: 0, agent: a, viewer: v, personName: { $0 })
+        XCTAssertTrue(items.contains(.checkAgain))
+        XCTAssertEqual(ProviderMenu.label(.cap(AccountMenu.capText(a.cap))), "Usage cap (5 h 80 % · week 90 %)")
+        // A shared server: not for someone else's account.
+        let other = AccountMenu.Viewer(multiplayer: true, me: "bob", admin: false)
+        a.accountGrants = [.init(id: "g1", source: "alice", owner: "alice", sharedWith: ["*"])]
+        XCTAssertFalse(ProviderMenu.accountItems(a, pos: 0, agent: a, viewer: other, personName: { $0 }).contains(.checkAgain))
+        XCTAssertFalse(ProviderMenu.accountItems(a, pos: 0, agent: a, viewer: other, personName: { $0 }).contains { if case .cap = $0 { return true }; return false })
+        let owner = AccountMenu.Viewer(multiplayer: true, me: "alice", admin: false)
+        XCTAssertTrue(ProviderMenu.accountItems(a, pos: 0, agent: a, viewer: owner, personName: { $0 }).contains(.checkAgain))
+    }
+
+    /// A task's limit row offers the other agents' usable accounts, not the one the task is on.
+    func testSwitchOptions() {
+        var agent = codex
+        var limited = provider("codex-4", kind: "codex")
+        limited.limitedUntil = 2_000
+        agent.accounts = [provider("codex", kind: "codex"), provider("codex-3", kind: "codex"), limited, provider("codex-5", kind: "codex", ready: false)]
+        let list = [provider("claude", kind: "claude"), agent, provider("openrouter", kind: "openrouter")]
+        XCTAssertEqual(ProviderUsage.switchOptions(list, current: "codex", now: 1_000).map(\.id), ["codex-3"])
+        XCTAssertEqual(ProviderUsage.switchOptions(list, current: nil, now: 1_000).map(\.id), ["codex", "codex-3"])
+        XCTAssertEqual(ProviderUsage.switchOptions(list, current: nil, now: 1_000).first?.agent.id, "codex")
     }
 }

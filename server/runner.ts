@@ -105,7 +105,7 @@ import { agentSpec, wrapperMode, antigravityModel, fullAccessCalls, lowReasoning
 import { acpSpawn, remember } from './acpprobe.ts';
 import { type Provider, KINDS, accountOf, baseIdOf, orderedAccountsOf, agentKeyEnv, cannotRunText, claudeCannotRun, refusedModel, codexAccountEnv, agyRun, needsKey, providerStatus, providerModels, loginCommandsOf, signedInQuiet, tierModelsFor, claudeEnv, claudeSettings, codexBin, codexCli, elsewhereProblem, engineOf, getProvider, runsElsewhere, listProviders, ownerSession, portableSession, readKey, readKeyFor, readSharedKeyFor, sharedSourceUser } from './providers.ts';
 import { requestCodexRelogin } from './relogin.ts';
-import { LimitBook, byRoom, exhaustedUntil, quotaText, resetsIn, roomOf, sameKindFirst, signedOutError } from './fallback.ts';
+import { LimitBook, byRoom, cappedUntil, exhaustedUntil, quotaText, resetsIn, roomOf, sameKindFirst, signedOutError } from './fallback.ts';
 import { looksReady, smallAskProvider, subscriptionOf, subscriptionsFor } from './modelready.ts';
 import {
   type ChatEvent,
@@ -201,7 +201,8 @@ export const providerLimitedUntil = (person: string | null | undefined, provider
 export function noteProviderStatus(person: string | null | undefined, st: Provider & { ready: boolean; usage?: { pct: number; resetsAt?: number | null }[] }) {
   const who = person ?? null;
   if (!st.ready || st.kind === 'claude') return;
-  const until = exhaustedUntil(st.usage);
+  // Full, or at the cap the person set (like a Claude account's usage cap): skipped until its reset.
+  const until = exhaustedUntil(st.usage) ?? cappedUntil(st.usage, getProvider(st.id).cap);
   if (until !== null) {
     probeExhausted.mark(who, st.id, until);
     return;
@@ -222,6 +223,15 @@ export function noteProviderStatus(person: string | null | undefined, st: Provid
       (t.provider || 'claude') !== st.id,
   );
   if (waiting) void resumeOnFallback();
+}
+
+/** "Check again" on a Codex or Antigravity account (like a Claude account's): forget its runtime limit and the last
+ *  probe, so the next status check and turn decide afresh; tasks that wait for an account go on. */
+export function checkProviderAgain(person: string | null | undefined, id: string): void {
+  const who = person ?? null;
+  providerLimits.clear(who, id);
+  probeExhausted.clear(who, id);
+  void resumeOnFallback();
 }
 
 /** Can a new turn of this person run on Claude now? Server: a usable account. Mac: a login whose limit is not hit. */
@@ -297,7 +307,7 @@ async function pickSubscription(task: Task, except: string | null): Promise<Prov
     if (p.kind === 'claude') return p;
     const st = await statusOf(p);
     if (st?.ready) {
-      const until = exhaustedUntil(st.usage);
+      const until = exhaustedUntil(st.usage) ?? cappedUntil(st.usage, p.cap);
       if (until !== null) {
         probeExhausted.mark(person, p.id, until);
         continue;
