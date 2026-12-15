@@ -378,7 +378,8 @@ export function IssuesPage({ tasks, multi, onOpenTask, flash, onBack, side = fal
   // Mine · Everyone only with several people on this server; alone everything is mine.
   const team = whoShown(people);
   const groups = data?.groups ?? [];
-  const taskOf = useCallback((id?: string) => (id ? tasks.find((t) => t.id === id) : undefined), [tasks]);
+  const byTaskId = useMemo(() => new Map(tasks.map((t) => [t.id, t])), [tasks]);
+  const taskOf = useCallback((id?: string) => (id ? byTaskId.get(id) : undefined), [byTaskId]);
   // A group that is gone (removed, or made private by someone else): back to all.
   useEffect(() => {
     if (data && group !== "all" && group !== "none" && !groups.some((g) => g.id === group)) setGroup("all");

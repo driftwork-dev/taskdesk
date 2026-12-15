@@ -89,7 +89,7 @@ import { isPriority, priorityFirst, rankFirst, priorityLeft, PRIORITY_CHOICES } 
 import { isPinned, pinsAfter, pinSections, PINNED_HEAD, REST_HEAD, withPins } from "./pins.ts";
 // Whose pins the sidebar shows (web/pins.ts): mine; '' in single-user mode.
 const pinWho = () => myId() ?? "";
-import { forLists, linkTarget, mainOf, readSidePicks, shownSide, sideChatsOf, sideRedirect, stepChat, stepSide } from "./sidechats.ts";
+import { forLists, linkTarget, mainOf, readSidePicks, shownSide, sideChatCounts, sideChatsOf, sideRedirect, stepChat, stepSide } from "./sidechats.ts";
 import { giveSideInput, setSideRoot, sideOwns } from "./chatowner.ts";
 import { SideTabs } from "./SideTabs.tsx";
 import { Peek } from "./Peek.tsx";
@@ -419,16 +419,18 @@ export function App() {
       }),
     );
   }, [tasksAll, bots]);
+  const countSides = useMemo(() => sideChatCounts(tasksAll), [tasksAll]);
+  const allById = useMemo(() => new Map(tasksAll.map((t) => [t.id, t])), [tasksAll]);
   // An Inbox row's mark (InboxList `markOf`): the session's own row mark once the person wrote to it (`listed`), the same
   // as in the task lists (the wave while it works, "?" when it is their turn); none for an untouched or archived session.
   const inboxMark = useCallback(
     (id: string) => {
-      const t = tasksAll.find((x) => x.id === id);
+      const t = allById.get(id);
       if (!t?.listed || t.status === "archived") return null;
       const m = rowMark(t, viewOf(t, Date.now()), needsYou(t));
       return m === "archived" || m === "idle" ? null : m;
     },
-    [tasksAll],
+    [allById],
   );
   const [loaded, setLoaded] = useState(false);
   // Tab and open task survive a reload (a new UI build reloads the page): the person stays where they were.
@@ -2938,9 +2940,9 @@ export function App() {
       return n;
     });
   const inboxSessionId = inboxThread ? inbox?.threads.find((t) => t.id === inboxThread)?.task : undefined;
-  const inboxSession = inboxSessionId ? tasksAll.find((t) => t.id === inboxSessionId) ?? null : null;
+  const inboxSession = inboxSessionId ? allById.get(inboxSessionId) ?? null : null;
   // An open conversation never borrows the last selected task: without a session of its own it shows InboxNoSession.
-  const taskOpen = inboxThread ? inboxSession : tasksAll.find((t) => t.id === selected) ?? null;
+  const taskOpen = inboxThread ? inboxSession : (selected ? allById.get(selected) ?? null : null);
   // On a wide screen a side chat never takes the main chat's place (sidechats.ts sideRedirect): a side chat opened
   // there (an old link, a notification, J/K, the palette) shows its main task, with the side chat in the side panel's
   // Side chat tab (the effect further down moves the selection). On a phone it stays a chat of its own with tabs on top.
@@ -3139,15 +3141,14 @@ export function App() {
   // Taskdesk's fixed Bots (the Personal Assistant, the Inbox manager): their chats are not in the lists (`tasks`), so the
   // Bots view takes them from all tasks, with the name and face All Bots shows; they lead the Personal project.
   const fixedBotTasks = useMemo(() => {
-    const byId = new Map(tasksAll.map((t) => [t.id, t]));
     return bots
       .filter((b) => b.channel)
       .sort((a, b) => (a.channel === "whatsapp" ? -1 : 0) - (b.channel === "whatsapp" ? -1 : 0))
       .flatMap((b) => {
-        const t = byId.get(b.id);
+        const t = allById.get(b.id);
         return t && t.status !== "archived" ? [{ ...t, bot: { ...b.bot, company: PERSONAL_PROJECT, unit: "" } }] : [];
       });
-  }, [bots, tasksAll]);
+  }, [bots, allById]);
   // Ended Bots: the same rule and the same people as All Bots' "Ended Bots" (web/botlist.ts), so both list the same.
   const archivedBotTasks = useMemo(
     () => archivedBots(tasks, botPool, mp && who === "mine" ? myBot : undefined),
@@ -3710,10 +3711,10 @@ export function App() {
   shellsRef.current = shells;
   // A deleted (or archived) task's shell ends with it.
   useEffect(() => {
-    if (!tasksAll.length) return; // not loaded (yet, or again)
-    const gone = Object.keys(shellsRef.current).filter((key) => !tasksAll.some((t) => t.id === splitKey(key).taskId));
+    if (!allById.size) return; // not loaded (yet, or again)
+    const gone = Object.keys(shellsRef.current).filter((key) => !allById.has(splitKey(key).taskId));
     if (gone.length) setShells((all) => Object.fromEntries(Object.entries(all).filter(([id]) => !gone.includes(id))));
-  }, [tasksAll]);
+  }, [allById]);
   // Shells are kept per Terminal tab (`instKey`): a task can have several, each its own shell.
   const closeShell = useCallback((taskId: string, tab: TabId = "terminal") => {
     const key = instKey(taskId, tab);
@@ -7990,7 +7991,7 @@ export function App() {
             </span>
           )}
           {(() => {
-            const n = sideChatsOf(t, tasksAll).length;
+            const n = countSides(t);
             return n > 0 ? <span className="srow-sides" title={tr("{n} chats: open one with ⇧← / ⇧→", { n: n + 1 })}>{tr("{n} chats", { n: n + 1 })}</span> : null;
           })()}
           {drawer && v === "reminders" && t.remindAt && (
