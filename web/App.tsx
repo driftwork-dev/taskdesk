@@ -1,3 +1,4 @@
+import { PHONE_QUERY, useMedia } from "./useMedia.ts";
 import { ariaKeys, keyText, isPanelKey, modKey } from "./keys.ts";
 import { environmentsAction } from "./envaction.ts";
 import { setCustomKeys, type KeyAction } from "./keymap.ts";
@@ -362,18 +363,6 @@ const TOOL_LOOK: Record<Tool, { label: string; icon: ReactNode }> = {
   details: { label: "Details", icon: <I.panel /> }, // i18n-ignore: translated where shown
   chat: { label: "Side chat", icon: <I.message /> }, // i18n-ignore: translated where shown
 };
-
-function useMedia(q: string) {
-  const [on, setOn] = useState(() => matchMedia(q).matches);
-  useEffect(() => {
-    const m = matchMedia(q);
-    const f = () => setOn(m.matches);
-    f();
-    m.addEventListener("change", f);
-    return () => m.removeEventListener("change", f);
-  }, [q]);
-  return on;
-}
 
 const store = {
   get: (k: string) => {
@@ -1196,7 +1185,7 @@ export function App() {
   const dockable = useMedia("(min-width: 900px) and (pointer: fine)");
   // Phone width: one page at a time, like the iPhone app. The list (Tasks or To-dos) with a bottom bar, or the open
   // task's chat with a back chevron. `phoneChat`: the chat (or New task) is the page on screen.
-  const phone = useMedia("(max-width: 700px)");
+  const phone = useMedia(PHONE_QUERY);
   const [phoneChat, setPhoneChat] = useState(() => openedTaskUrl.current);
   const [phoneTab, setPhoneTab] = useState<"tasks" | "todos" | "bots">("tasks");
   const [sideMode, setSideModeState] = useState<"chats" | "bots">(() => {
