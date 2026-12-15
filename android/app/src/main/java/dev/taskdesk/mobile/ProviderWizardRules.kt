@@ -255,7 +255,7 @@ object ProviderMenu {
     /** Who may change an account's usage cap and check it again (web ModelsPage.tsx `managesAccount`): on a single
      *  computer always, on a shared server an admin or the person whose sign-in it is (one of its grants is theirs). */
     fun managesAccount(a: ProviderUsage, v: AccountMenu.Viewer): Boolean =
-        !v.multiplayer || v.admin || a.accountGrants.orEmpty().any { v.me != null && it.owner == v.me }
+        !v.multiplayer || v.admin || (a.sharedFrom == null && a.accountGrants.orEmpty().any { v.me != null && it.owner == v.me })
 
     /** An account row's second line, like a Claude account's: the plan and the usage cap. */
     fun accountSub(a: ProviderUsage): String {

@@ -467,7 +467,7 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
   };
 
   // A Codex or Antigravity account's cap: an admin, or the person whose sign-in it is (one of its grants is theirs).
-  const managesAccount = (a: ProviderStatus) => admin || !!a.accountGrants?.some((g) => g.owner === me);
+  const managesAccount = (a: ProviderStatus) => admin || (!a.sharedFrom && !!a.accountGrants?.some((g) => g.owner === me));
   const saveProviderCap = (a: ProviderStatus, cap: { fiveHour: number | null; sevenDay: number | null }) => {
     setCapFor(null);
     const name = accountLabel(a);

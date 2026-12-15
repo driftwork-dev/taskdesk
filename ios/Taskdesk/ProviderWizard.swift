@@ -350,7 +350,7 @@ enum ProviderMenu {
     /// Who may change an account's usage cap and check it again (web ModelsPage.tsx `managesAccount`): on a single
     /// computer always, on a shared server an admin or the person whose sign-in it is (one of its grants is theirs).
     static func managesAccount(_ a: ProviderUsage, _ v: AccountMenu.Viewer) -> Bool {
-        !v.multiplayer || v.admin || (a.accountGrants ?? []).contains { v.me != nil && $0.owner == v.me }
+        !v.multiplayer || v.admin || (a.sharedFrom == nil && (a.accountGrants ?? []).contains { v.me != nil && $0.owner == v.me })
     }
 
     /// An account row's second line, like a Claude account's: the plan and the usage cap.

@@ -1109,7 +1109,7 @@ internal fun ProviderCard(
             g.windows.forEach { w -> UsageBar(w.label, w.pct, w.resetsAt) }
         }
         // An account row: the same footer as a Claude account's (what it has: when it is usable again).
-        if (account != null) AccountFooter(tasks = null, usableAgain = SettingsRules.rowState(pr, account.inUse).usableAgain, checked = null)
+        if (account != null) AccountFooter(tasks = pr.runningTasks, usableAgain = SettingsRules.rowState(pr, account.inUse).usableAgain, checked = SettingsRules.checkedAgo(pr.checkedAt))
         below()
     }
 }

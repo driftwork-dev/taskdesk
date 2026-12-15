@@ -55,15 +55,15 @@ export type Provider = {
   keyless?: boolean;
   /** Kind `acp`: which agent (an id of acpagents.ts AGENTS, the ACP registry's id). */
   agent?: string;
-  /** A Codex or Antigravity account's usage cap, like a Claude account's (fallback.ts overWindowCap): Taskdesk uses it
-   *  only up to these percents of its windows and moves new tasks to the next account. */
-  cap?: { fiveHour?: number | null; sevenDay?: number | null };
 };
 /** `options`: what the model lets the person set besides itself (reasoning, speed, …; web/modeloptions.ts). */
 export type Model = { provider: string; id: string; label: string; isDefault?: boolean; options?: OptionDescriptor[] };
 /** `usage`: the plan's limits where the provider reports them (Antigravity, Codex, OpenRouter resetting key cap).
  * `limitedUntil`: when the provider itself hit a runtime limit and is skipped until (ms; fallback.ts `LimitBook`). */
 export type ProviderStatus = Provider & {
+  cap?: import('./fallback.ts').WindowCap;
+  checkedAt?: number;
+  runningTasks?: number;
   email?: string;
   /** The subscription the sign-in reports, in words ("ChatGPT Plus"; Codex `planType`, planName): the subtitle of an
    *  account row, like a Claude account's plan. */
@@ -353,7 +353,7 @@ export const demoSignIn = (id: string) => void demoFresh.delete(id);
  *  plan (Grok Build). */
 export const takesCap = (p: Pick<Provider, 'kind' | 'agent'>) => p.kind === 'codex' || p.kind === 'antigravity' || (p.kind === 'acp' && !!agentSpec(p.agent)?.plan);
 
-export function updateProvider(id: string, patch: Partial<Pick<Provider, 'name' | 'baseUrl' | 'key' | 'models' | 'loop' | 'keyless'>> & { cap?: Provider['cap'] | null }, person?: string | null): Provider {
+export function updateProvider(id: string, patch: Partial<Pick<Provider, 'name' | 'baseUrl' | 'key' | 'models' | 'loop' | 'keyless'>>, person?: string | null): Provider {
   const list = loadSaved();
   const i = list.findIndex((p) => p.id === id);
   if (i < 0) throw new Error('Unknown provider.');
@@ -375,11 +375,6 @@ export function updateProvider(id: string, patch: Partial<Pick<Provider, 'name' 
     const c = checked(next.kind, patch.baseUrl ?? list[i].baseUrl, patch.key ?? list[i].key, !!next.keyless);
     next.baseUrl = c.baseUrl || undefined;
     next.key = c.key || undefined;
-  }
-  if (patch.cap !== undefined) {
-    if (!takesCap(next)) throw new Error('Only subscription accounts (Codex, Antigravity, Grok Build) take a usage cap.');
-    if (patch.cap) next.cap = patch.cap;
-    else delete next.cap;
   }
   if (patch.models) next.models = patch.models.map((m) => m.trim()).filter((m, j, a) => (m || next.kind === 'codex' || next.kind === 'antigravity' || next.kind === 'acp') && a.indexOf(m) === j);
   if (next.baseUrl !== list[i].baseUrl || next.key !== list[i].key || next.keyless !== list[i].keyless) providerShares.forget(id);
@@ -1414,7 +1409,11 @@ export function providerStatus(p: Provider, person?: string | null): Promise<Pro
   const key = `${p.id}\0${p.kind}\0${person ?? ''}`;
   const pending = statusInFlight.get(key);
   if (pending) return pending;
-  const run = computeProviderStatus(p, person).finally(() => {
+  const run = computeProviderStatus(p, person).then((status) => {
+    if (!takesCap(p)) return status;
+    const cap = getSettings(status.sharedFrom ?? person).providerCaps?.[p.id];
+    return { ...status, cap, checkedAt: Date.now() };
+  }).finally(() => {
     if (statusInFlight.get(key) === run) statusInFlight.delete(key);
   });
   statusInFlight.set(key, run);

@@ -70,6 +70,8 @@ struct AccountUsage: Codable, Identifiable {
 /// One non-Claude provider with its usage windows and optional runtime limit (GET /api/providers).
 /// Mirrors the web's vendor grouping and limit rules (web/vendors.ts), tested in ProviderUsageTests.swift.
 struct ProviderUsage: Codable, Identifiable {
+    var runningTasks: Int?
+    var checkedAt: Double?
     var id: String
     var kind: String
     var name: String
@@ -1353,7 +1355,7 @@ private struct ProviderUsageCard: View {
                 bars(groups)
                 // An account row: the same footer as a Claude account's (what it has: when it is usable again).
                 if let account {
-                    AccountFooter(tasks: nil, usableAgain: AccountRowState.of(provider, inUse: account.inUse, now: now).usableAgain, checked: nil)
+                    AccountFooter(tasks: provider.runningTasks, usableAgain: AccountRowState.of(provider, inUse: account.inUse, now: now).usableAgain, checked: .some(provider.checkedAt.map { Date(timeIntervalSince1970: $0 / 1000) }))
                 }
             }
             .contentShape(Rectangle())

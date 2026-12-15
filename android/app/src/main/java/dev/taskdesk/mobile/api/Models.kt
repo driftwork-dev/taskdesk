@@ -435,6 +435,8 @@ data class ChatEvent(
     /** The subscription the sign-in reports, in words ("ChatGPT Plus"): an account row's subtitle, like a Claude
      *  account's plan. Null: not known. */
     val plan: String? = null,
+    val runningTasks: Int? = null,
+    val checkedAt: Double? = null,
     val emailReported: Boolean? = null,
     val baseUrl: String? = null,
     val keyless: Boolean? = null,

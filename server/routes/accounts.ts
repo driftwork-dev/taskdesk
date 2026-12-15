@@ -39,6 +39,7 @@ import {
   connections,
   hasKit,
 } from '../accounts.ts';
+import { listTasks } from '../store.ts';
 import { byAgent, type Ctx } from '../ctx.ts';
 import type http from 'node:http';
 /** Anthropic's installer for Claude Code (into ~/.local/bin), the command scripts/install.sh names. */
@@ -88,7 +89,8 @@ const withLimit = (st: ProviderStatus, person: string | null | undefined): Provi
   // The person's own computer as a place: why this provider's agent cannot run there now (not installed or signed in
   // there, agentready.ts). The pickers show it for a task on that computer (web/modelpicker.ts forPlace).
   const notThere = isServer() ? macAgentProblem(st, person ?? null) : null;
-  return { ...st, ...(notThere ? { places: { [MAC_PLACE]: notThere } } : {}), ...(viewer ? { accountGrants: providerShares.list(st.id, viewer, listPeople()), accountOrder: getSettings(viewer.id).providerAccountOrder?.[st.id] ?? [] } : {}), ...(email ? { email, emailReported: !!st.email } : {}), ...(limitedUntil ? { limitedUntil } : {}) };
+  const runningTasks = takesCap(st) ? listTasks().filter((t) => t.status === 'working' && t.provider === st.id && (!mp() || t.owner === person)).length : undefined;
+  return { ...st, runningTasks, ...(notThere ? { places: { [MAC_PLACE]: notThere } } : {}), ...(viewer ? { accountGrants: providerShares.list(st.id, viewer, listPeople()), accountOrder: getSettings(viewer.id).providerAccountOrder?.[st.id] ?? [] } : {}), ...(email ? { email, emailReported: !!st.email } : {}), ...(limitedUntil ? { limitedUntil } : {}) };
 };
 
 /**
@@ -504,12 +506,16 @@ export function register(router: Router) {
       // A subscription account's usage cap and Check again (Codex, Antigravity, Grok Build), like a Claude account's (fallback.ts overWindowCap).
       // The cap: an admin (any person on a computer) or the person who owns a share of the account.
       if (parts[3] === 'cap' && parts.length === 4 && takesCap(p)) {
-        const viewer = mp() && ctx.person && ctx.actor.kind === 'person' && !ctx.via ? getPerson(ctx.person) : undefined;
-        const owns = !!viewer && providerShares.list(p.id, viewer, listPeople()).some((g) => g.owner === viewer.id);
-        if (!editsProviders(ctx) && !owns) return json(res, 403, { error: 'Only an admin or the account\'s owner can set its usage cap.' });
+        if (ctx.actor.kind === 'agent' || ctx.via || (mp() && ctx.actor.kind !== 'person')) return json(res, 403, { error: 'Only a person can set an account cap.' });
         try {
           const cap = normalizeCap(await readBody(req));
-          updateProvider(p.id, { cap });
+          const status = await providerStatus(p, ctx.person);
+          if (status.sharedFrom && !isAdmin(ctx)) return json(res, 403, { error: 'Only an admin or the account owner can set its usage cap.' });
+          const owner = status.sharedFrom ?? ctx.person;
+          const providerCaps = { ...getSettings(owner).providerCaps };
+          if (cap) providerCaps[p.id] = cap;
+          else delete providerCaps[p.id];
+          saveSettings({ providerCaps }, owner);
           checkProviderAgain(ctx.person, p.id);
           return json(res, 200, { ok: true, cap });
         } catch (e) {
@@ -518,6 +524,7 @@ export function register(router: Router) {
       }
       if (parts[3] === 'check' && parts.length === 4 && takesCap(p)) {
         if (ctx.actor.kind === 'agent' || ctx.via) return json(res, 403, { error: 'Only a person can check an account again.' });
+        if (p.kind === 'acp' && p.agent) forgetProbe(p.agent, ctx.person);
         checkProviderAgain(ctx.person, p.id);
         return json(res, 200, withLimit(await providerStatus(p, ctx.person), ctx.person));
       }
