@@ -165,4 +165,20 @@ object SettingsRules {
         val resets = g.mapNotNull { it.limitedUntil }.filter { it > now }
         return Limit(if (resets.size == g.size) resets.min() else null)
     }
+
+    /** The account new tasks take ("In use"): the first of the agent's account rows that is ready and not at a limit. */
+    fun inUseId(agent: ProviderUsage, now: Double = System.currentTimeMillis().toDouble()): String? =
+        agent.accountRows.firstOrNull { it.ready && limit(it, now) == null }?.id
+
+    /** An account row's badge (web ProviderAccounts.tsx): Not ready, Limited, In use (strong, like a Claude account in
+     *  use) or Ready. */
+    data class RowBadge(val text: String, val bad: Boolean, val strong: Boolean)
+
+    fun accountRowBadge(a: ProviderUsage, inUse: Boolean, now: Double = System.currentTimeMillis().toDouble()): RowBadge = when {
+        !a.ready -> RowBadge(tr("Not ready"), bad = true, strong = false)
+        limit(a, now) != null -> RowBadge(tr("Limited"), bad = true, strong = false)
+        inUse -> RowBadge(tr("In use"), bad = false, strong = true)
+        else -> RowBadge(tr("Ready"), bad = false, strong = false)
+    }
+
 }

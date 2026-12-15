@@ -49,11 +49,63 @@ final class ProviderAccountsTests: XCTestCase {
         agent.accountOrder = ["codex", "gone"]
         XCTAssertEqual(ProviderMenu.useFirstOrder(agent, first: "codex-3", me: nil), ["codex-3", "codex"])
         let v = AccountMenu.Viewer(multiplayer: false, me: nil, admin: false)
-        XCTAssertEqual(ProviderMenu.agentItems(agent, vendorSubs: [], viewer: v, adds: true), [.addAccount, .edit])
-        let second = ProviderMenu.accountItems(agent.accountList[1], pos: 1, agent: agent, viewer: v, personName: { $0 })
-        XCTAssertEqual(second.first, .useFirst)
+        // No card of the agent: each account row carries Move up / down, Use first and the agent's items.
+        let second = ProviderMenu.accountItems(agent.accountList[1], pos: 1, agent: agent, viewer: v, personName: { $0 }, adds: true)
+        XCTAssertEqual(Array(second.prefix(3)), [.moveUp(disabled: false), .moveDown(disabled: true), .useFirst])
         XCTAssertTrue(second.contains(.remove))
-        XCTAssertFalse(second.contains(.edit))
-        XCTAssertFalse(ProviderMenu.accountItems(agent.accountList[0], pos: 0, agent: agent, viewer: v, personName: { $0 }).contains(.useFirst))
+        XCTAssertTrue(second.contains(.edit))
+        XCTAssertTrue(second.contains(.addAccount))
+        let first = ProviderMenu.accountItems(agent.accountList[0], pos: 0, agent: agent, viewer: v, personName: { $0 })
+        XCTAssertFalse(first.contains(.useFirst))
+        XCTAssertEqual(first.first, .moveUp(disabled: true))
+        XCTAssertFalse(first.contains(.addAccount))
+        // One account: no moves, no Use first.
+        let one = provider("codex", kind: "codex", email: "a@example.com")
+        XCTAssertFalse(ProviderMenu.accountItems(one, pos: 0, agent: one, viewer: v, personName: { $0 }).contains(where: { $0 == .useFirst || $0 == .moveUp(disabled: true) }))
+    }
+
+    /// The web's `showsAccounts` (web/ProviderAccounts.tsx): Codex and Antigravity signed in with a subscription show
+    /// account rows, one account or several; an API key keeps the provider card; other kinds never.
+    func testShowsAccounts() {
+        XCTAssertTrue(codex.showsAccounts)
+        XCTAssertTrue(provider("codex", kind: "codex").showsAccounts)
+        XCTAssertTrue(provider("antigravity", kind: "antigravity").showsAccounts)
+        var key = provider("codex", kind: "codex")
+        key.status = "Ready (API key)"
+        XCTAssertFalse(key.showsAccounts)
+        key.status = "uses an api key"
+        XCTAssertFalse(key.showsAccounts)
+        // Several accounts: rows, even when the agent's own status names a key.
+        var many = codex
+        many.status = "API key"
+        XCTAssertTrue(many.showsAccounts)
+        XCTAssertFalse(provider("openrouter", kind: "openrouter").showsAccounts)
+        XCTAssertFalse(provider("claude", kind: "claude").showsAccounts)
+        // One sign-in: one row, the provider itself.
+        XCTAssertEqual(provider("codex", kind: "codex").accountRows.map(\.id), ["codex"])
+        XCTAssertEqual(codex.accountRows.map(\.id), ["codex", "codex-3"])
+    }
+
+    /// In use: the first account in order that is ready and not at a limit; the badge of each row.
+    func testInUseAndBadges() {
+        var agent = codex
+        var limited = provider("codex", kind: "codex", email: "a@example.com")
+        limited.limitedUntil = 2_000
+        agent.accounts = [limited, provider("codex-3", kind: "codex", email: "b@example.com"), provider("codex-4", kind: "codex", ready: false)]
+        XCTAssertEqual(agent.inUseId(now: 1_000), "codex-3")
+        XCTAssertEqual(ProviderUsage.accountBadge(limited, inUse: false, now: 1_000).text, "Limited")
+        XCTAssertTrue(ProviderUsage.accountBadge(limited, inUse: false, now: 1_000).bad)
+        let use = ProviderUsage.accountBadge(agent.accounts![1], inUse: true, now: 1_000)
+        XCTAssertEqual(use.text, "In use")
+        XCTAssertTrue(use.strong)
+        XCTAssertEqual(ProviderUsage.accountBadge(agent.accounts![1], inUse: false, now: 1_000).text, "Ready")
+        XCTAssertEqual(ProviderUsage.accountBadge(agent.accounts![2], inUse: false, now: 1_000).text, "Not ready")
+        // After the limit: the first one is in use again.
+        XCTAssertEqual(agent.inUseId(now: 3_000), "codex")
+    }
+
+    func testDecodesThePlan() throws {
+        let p = try JSONDecoder().decode(ProviderUsage.self, from: Data(#"{"id":"codex","kind":"codex","name":"OpenAI Codex","ready":true,"status":"","plan":"ChatGPT Plus"}"#.utf8))
+        XCTAssertEqual(p.plan, "ChatGPT Plus")
     }
 }

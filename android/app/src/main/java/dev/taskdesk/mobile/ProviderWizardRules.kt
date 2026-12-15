@@ -192,9 +192,9 @@ object ProviderMenu {
         data object Edit : Item()
         data class Key(val replace: Boolean) : Item()
         data object Remove : Item()
-        /** An account under its agent: put it first in my order (POST /api/providers/<agent>/account-order). */
+        /** An account row: put it first in my order (POST /api/providers/<agent>/account-order). */
         data object UseFirst : Item()
-        /** The agent's card: sign in one more account of it (the add-provider flow with the same kind: codex-N). */
+        /** An account row: sign in one more account of its agent (the add-provider flow with the same kind: codex-N). */
         data object AddAccount : Item()
     }
 
@@ -220,29 +220,26 @@ object ProviderMenu {
         return out
     }
 
-    /** The menu of an agent that lists its accounts under it: its place among the subscriptions, Add account, Edit.
-     *  Everything about one account (email, sign-in, key, sharing, remove) is on that account's own card. */
-    fun agentItems(p: ProviderUsage, vendorSubs: List<String>, viewer: AccountMenu.Viewer, adds: Boolean): List<Item> {
+    /** The menu of one account row (web ProviderAccounts.tsx; [pos] its place in my order among the agent's
+     *  `accountRows`): Move up, Move down and Use first (with more than one account), Account email, Sign in / Sign in
+     *  again, then what the agent's card had (Add account, Edit, Replace / Enter key), Sharing, Use … first (a shared
+     *  server's grants), Remove. There is no card of the agent: every account carries the agent's items. */
+    fun accountItems(a: ProviderUsage, pos: Int, agent: ProviderUsage, viewer: AccountMenu.Viewer, adds: Boolean = false, personName: (String) -> String): List<Item> {
+        val count = agent.accountRows.size
+        val base = items(a, emptyList(), viewer, order = agent.accountOrder, adds = adds, personName = personName)
         val out = mutableListOf<Item>()
-        val pos = vendorSubs.indexOf(p.id)
-        if (pos >= 0 && vendorSubs.size > 1) {
+        if (count > 1) {
             out += Item.MoveUp(disabled = pos == 0)
-            out += Item.MoveDown(disabled = pos == vendorSubs.lastIndex)
+            out += Item.MoveDown(disabled = pos == count - 1)
+            if (pos > 0) out += Item.UseFirst
         }
-        if (adds && ProviderUsage.takesAccounts(p.kind)) out += Item.AddAccount
-        if (canEdit(viewer)) out += Item.Edit
-        return out
-    }
-
-    /** The menu of one account under its agent ([pos] its place in my order): Sharing, Use first, Account email,
-     *  Use … first (a shared server's grants), Sign in / Sign in again, Replace / Enter key, Remove. */
-    fun accountItems(a: ProviderUsage, pos: Int, agent: ProviderUsage, viewer: AccountMenu.Viewer, personName: (String) -> String): List<Item> {
-        val out = mutableListOf<Item>()
-        if (viewer.admin && a.accountGrants.orEmpty().isNotEmpty()) out += Item.Sharing
-        if (pos > 0) out += Item.UseFirst
-        out += items(a, emptyList(), viewer, order = agent.accountOrder, personName = personName).filter {
-            it != Item.Sharing && it != Item.Edit && it !is Item.MoveUp && it !is Item.MoveDown && it != Item.AddAccount && it != Item.UseFirst
-        }
+        out += base.filterIsInstance<Item.Email>()
+        out += base.filterIsInstance<Item.SignIn>()
+        out += base.filter { it == Item.AddAccount || it == Item.Edit }
+        out += base.filterIsInstance<Item.Key>()
+        out += base.filter { it == Item.Sharing }
+        out += base.filterIsInstance<Item.PreferGrant>()
+        out += base.filter { it == Item.Remove }
         return out
     }
 

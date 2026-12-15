@@ -73,6 +73,9 @@ struct ProviderUsage: Codable, Identifiable {
     /// An ACP provider's agent (its own logo in the model picker).
     var agent: String?
     var email: String?
+    /// The subscription the sign-in reports, in words ("ChatGPT Plus"): an account row's subtitle, like a Claude
+    /// account's plan. Nil: not known.
+    var plan: String?
     var emailReported: Bool?
     var baseUrl: String?
     var keyless: Bool?
@@ -99,6 +102,30 @@ struct ProviderUsage: Codable, Identifiable {
 
     /// The accounts listed under the agent (two or more); empty: the agent is its one account.
     var accountList: [ProviderUsage] { (accounts ?? []).count > 1 ? accounts ?? [] : [] }
+
+    /// Whether the provider shows as account rows, drawn like the Claude accounts (web ProviderAccounts.tsx
+    /// `showsAccounts`): Codex and Antigravity signed in with a subscription, one account or several. An API key
+    /// instead of a sign-in keeps its provider card.
+    var showsAccounts: Bool {
+        Self.takesAccounts(kind) && ((accounts ?? []).count > 1 || status.range(of: "API key", options: .caseInsensitive) == nil)
+    }
+
+    /// The account rows in the person's order: its accounts, else the provider itself (one sign-in, one row).
+    var accountRows: [ProviderUsage] { (accounts ?? []).isEmpty ? [self] : accounts ?? [] }
+
+    /// The account new tasks take ("In use"): the first one in order that is ready and not at a limit.
+    func inUseId(now: Double = Date().timeIntervalSince1970 * 1000) -> String? {
+        accountRows.first { $0.ready && $0.limit(now: now) == nil }?.id
+    }
+
+    /// An account row's state badge (web ProviderAccounts.tsx): Not ready, Limited, In use (strong, like a Claude
+    /// account in use) or Ready.
+    static func accountBadge(_ a: ProviderUsage, inUse: Bool, now: Double = Date().timeIntervalSince1970 * 1000) -> (text: String, bad: Bool, strong: Bool) {
+        if !a.ready { return (tr("Not ready"), true, false) }
+        if a.limit(now: now) != nil { return (tr("Limited"), true, false) }
+        return inUse ? (tr("In use"), false, true) : (tr("Ready"), false, false)
+    }
+
 
     /// Agents that take further accounts of their own (codex-2, antigravity-2, …): Add account on their card.
     static func takesAccounts(_ kind: String) -> Bool { kind == "codex" || kind == "antigravity" }
@@ -381,6 +408,7 @@ struct AIModelsView: View {
                                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4).padding(.top, 4)
                             }
                         case .vendor(let v):
+                            // No add button here: the Claude heading has none either (each account's ⋯ menu adds one).
                             SectionHeading(title: v.label, folded: shut) { fold(section.id) }.padding(.top, 6)
                             if !shut {
                                 ForEach(v.providers) { p in providerCard(p) }
@@ -557,21 +585,15 @@ struct AIModelsView: View {
     }
 
     /// A provider's card and its ⋯ menu (ProviderMenu.items): Sharing, Move up / down within its vendor, Account email,
-    /// Use … first, Sign in / Sign in again, Edit, Replace / Enter key, Remove.
+    /// Use … first, Sign in / Sign in again, Edit, Replace / Enter key, Remove. Codex and Antigravity signed in with a
+    /// subscription (`showsAccounts`) have no card of their own: one row per account, drawn like a Claude account's.
     @ViewBuilder private func providerCard(_ p: ProviderUsage) -> some View {
-        let list = p.accountList
-        if list.isEmpty {
-            providerAccountCard(p, agent: nil, pos: 0)
+        if p.showsAccounts {
+            let rows = p.accountRows
+            let inUse = p.inUseId()
+            ForEach(Array(rows.enumerated()), id: \.element.id) { i, a in providerAccountCard(a, agent: p, pos: i, inUse: a.id == inUse) }
         } else {
-            // One provider per agent: the agent's card (its place among the subscriptions, Add account, Edit), then each
-            // of its accounts in the person's order, like the Claude accounts.
-            let vSubs = self.vendorSubs(of: p)
-            let items = ProviderMenu.agentItems(p, vendorSubs: vSubs, viewer: viewer, adds: store.addsAccounts)
-            let below: AnyView? = editFor == p.id
-                ? AnyView(ProviderEditFormView(provider: p, onCancel: { editFor = nil }) { body in saveProviderEdit(p, body: body) })
-                : nil
-            ProviderUsageCard(provider: p, menu: items, onMenu: { actProvider($0, p, vendorSubs: vSubs) }, below: below, showUsage: false)
-            ForEach(Array(list.enumerated()), id: \.element.id) { i, a in providerAccountCard(a, agent: p, pos: i) }
+            providerAccountCard(p, agent: nil, pos: 0)
         }
     }
 
@@ -584,13 +606,14 @@ struct AIModelsView: View {
         }
     }
 
-    /// One provider's card, or one account's under its agent (`agent` set, `pos` its place in the person's order).
-    @ViewBuilder private func providerAccountCard(_ p: ProviderUsage, agent: ProviderUsage?, pos: Int) -> some View {
+    /// One provider's card, or one account's row of its agent (`agent` set, `pos` its place in the person's order,
+    /// `inUse`: the account new tasks take).
+    @ViewBuilder private func providerAccountCard(_ p: ProviderUsage, agent: ProviderUsage?, pos: Int, inUse: Bool = false) -> some View {
         let grants = p.accountGrants ?? []
         let canShare = viewer.admin && !grants.isEmpty
         let key = "provider:\(p.id)" // i18n-ignore: an id
         let vSubs = agent == nil ? self.vendorSubs(of: p) : []
-        let items = agent.map { ProviderMenu.accountItems(p, pos: pos, agent: $0, viewer: viewer, personName: personName) }
+        let items = agent.map { ProviderMenu.accountItems(p, pos: pos, agent: $0, viewer: viewer, personName: personName, adds: store.addsAccounts) }
             ?? ProviderMenu.items(p, vendorSubs: vSubs, viewer: viewer, personName: personName, adds: store.addsAccounts)
         let below: AnyView? = {
             if canShare && sharingFor == key {
@@ -617,15 +640,24 @@ struct AIModelsView: View {
                     saveProviderKey(p, value: val)
                 })
             }
-            // The first account has the agent's own id: Edit belongs to the agent's card only.
-            if agent == nil && editFor == p.id {
-                return AnyView(ProviderEditFormView(provider: p, onCancel: { editFor = nil }) { body in
-                    saveProviderEdit(p, body: body)
+            // Edit is the agent's (`editFor` holds its id): under its card, or under its first account row.
+            let edited = agent ?? p
+            if editFor == edited.id && (agent == nil || pos == 0) {
+                return AnyView(ProviderEditFormView(provider: edited, onCancel: { editFor = nil }) { body in
+                    saveProviderEdit(edited, body: body)
                 })
             }
             return nil
         }()
-        ProviderUsageCard(provider: p, menu: items, onMenu: { actProvider($0, p, vendorSubs: vSubs, agent: agent) }, below: below, isAccount: agent != nil)
+        // An account row: a tap on one that is not first puts it first, like a tap on a Claude account.
+        if let agent {
+            let pick: (() -> Void)? = pos > 0 ? { useFirst(agent, p.id) } : nil
+            let logo = ModelRows.logoKey(ModelRows.Provider(id: agent.id, name: agent.name, kind: agent.kind, ready: agent.ready, agent: agent.agent))
+            ProviderUsageCard(provider: p, menu: items, onMenu: { actProvider($0, p, vendorSubs: vSubs, agent: agent) }, below: below,
+                              account: ProviderUsageCard.AccountRow(logo: logo, inUse: inUse, onPick: pick))
+        } else {
+            ProviderUsageCard(provider: p, menu: items, onMenu: { actProvider($0, p, vendorSubs: vSubs) }, below: below)
+        }
     }
 
     private func actProvider(_ item: ProviderMenu.Item, _ p: ProviderUsage, vendorSubs: [String], agent: ProviderUsage? = nil) {
@@ -637,9 +669,9 @@ struct AIModelsView: View {
                 emailFor = nil; keyFor = nil; editFor = nil
             }
         case .moveUp:
-            Task { await moveInVendor(vendorSubs, p.id, -1) }
+            if let agent { moveAccount(agent, p.id, -1) } else { Task { await moveInVendor(vendorSubs, p.id, -1) } }
         case .moveDown:
-            Task { await moveInVendor(vendorSubs, p.id, 1) }
+            if let agent { moveAccount(agent, p.id, 1) } else { Task { await moveInVendor(vendorSubs, p.id, 1) } }
         case .email(let current, let editable):
             if editable {
                 withAnimation(.snappy) {
@@ -655,12 +687,14 @@ struct AIModelsView: View {
         case .useFirst:
             if let agent { useFirst(agent, p.id) }
         case .addAccount:
-            addAccount(p)
+            addAccount(agent ?? p)
         case .signIn:
             providerSignIn = p
         case .edit:
+            // The agent's own settings: its form opens under its first account row.
+            let id = (agent ?? p).id
             withAnimation(.snappy) {
-                editFor = editFor == p.id ? nil : p.id
+                editFor = editFor == id ? nil : id
                 sharingFor = nil; emailFor = nil; keyFor = nil
             }
         case .key:
@@ -684,6 +718,23 @@ struct AIModelsView: View {
         subs = order
         let ok = await saveFallback(["order": order])
         if !ok { subs = was }
+    }
+
+    /// Move up / Move down: the account swaps places with its neighbour in the agent's order (web `movedOrder`).
+    private func moveAccount(_ agent: ProviderUsage, _ id: String, _ delta: Int) {
+        guard let api = store.api else { return }
+        let before = agent.accountRows.map(\.id)
+        let order = AccountMenu.moveInOrder(before, id, delta)
+        guard order != before else { return }
+        Task {
+            do {
+                try await api.providerAccountOrder(agent.id, order: order)
+                error = nil
+            } catch {
+                self.error = error.localizedDescription
+            }
+            await load(refresh: false)
+        }
     }
 
     /// Use first: the account (or a shared server's grant of it) goes first in the agent's order.
@@ -1194,87 +1245,123 @@ private struct ProviderUsageCard: View {
     var menu: [ProviderMenu.Item] = []
     var onMenu: ((ProviderMenu.Item) -> Void)? = nil
     var below: AnyView? = nil
-    /// An account under its agent: titled by its email (else its name), set in a little from the agent's card.
-    var isAccount = false
-    /// The agent of several accounts shows no bars of its own: each account's card has them.
-    var showUsage = true
+    /// One account row of an agent (Codex, Antigravity), drawn like a Claude account: the agent's logo, the account's
+    /// email (else its name), the plan as the subtitle, In use on the account new tasks take, a tap puts it first.
+    var account: AccountRow? = nil
+
+    struct AccountRow {
+        var logo: String
+        var inUse: Bool
+        var onPick: (() -> Void)?
+    }
 
     private var title: String {
-        guard isAccount, let mail = provider.email, !mail.isEmpty else { return provider.name }
+        guard account != nil, let mail = provider.email, !mail.isEmpty else { return provider.name }
         return mail
     }
 
     var body: some View {
         let now = Date().timeIntervalSince1970 * 1000
-        let groups = provider.ready && showUsage ? provider.groups(now: now) : []
+        let groups = provider.ready ? provider.groups(now: now) : []
         let limit = provider.ready ? provider.limit(now: now) : nil
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 12) {
+                head(limit: limit)
+                if let until = limit?.resetsAt {
+                    Text(tr("Usable again {when}", ["when": resetText(until)])).font(.footnote).foregroundStyle(Palette.inkMuted)
+                }
+                bars(groups)
+            }
+            .contentShape(Rectangle())
+            // Only an account row that is not first takes a tap (the menu and the forms below keep their own).
+            .gesture(TapGesture().onEnded { account?.onPick?() }, including: account?.onPick != nil ? .all : .subviews)
+            .accessibilityAddTraits(account?.onPick != nil ? .isButton : [])
+            if let below { below }
+        }
+        .padding(14)
+        .raisedCard()
+        .accessibilityElement(children: menu.isEmpty ? .combine : .contain)
+    }
+
+    @ViewBuilder private func head(limit: ProviderUsage.LimitState?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                if let account {
+                    // No logo: the Claude account rows have none either.
                     Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.middle)
-                    if !isAccount, showUsage, let email = provider.email { Text(email).font(.caption).textSelection(.enabled) }
+                    if let plan = provider.plan, !plan.isEmpty { Text(plan).font(.caption).foregroundStyle(Palette.inkFaint) }
+                    if !provider.ready && !provider.status.isEmpty {
+                        Text(provider.status).font(.caption).foregroundStyle(Palette.danger).fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(Palette.ink).lineLimit(1).truncationMode(.middle)
+                    if let email = provider.email { Text(email).font(.caption).textSelection(.enabled) }
                     if !provider.status.isEmpty {
                         Text(provider.status).font(.caption).foregroundStyle(provider.ready ? Palette.inkFaint : Palette.danger)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Spacer(minLength: 4)
+            }
+            Spacer(minLength: 4)
+            if let account {
+                let b = ProviderUsage.accountBadge(provider, inUse: account.inUse)
+                Text(b.text).font(.caption.weight(.semibold))
+                    .padding(.horizontal, 8).frame(minHeight: 20)
+                    .background(b.bad ? Palette.dangerSoft : (b.strong ? Palette.ink : Palette.surfaceStrong), in: Capsule())
+                    .foregroundStyle(b.bad ? Palette.danger : (b.strong ? Palette.onInk : Palette.inkMuted))
+                    .fixedSize()
+            } else {
                 ProviderStateBadge(ready: provider.ready, limited: limit != nil)
-                if !menu.isEmpty {
-                    Menu {
-                        ForEach(menu, id: \.self) { item in
-                            Button(role: item.isDestructive ? ButtonRole.destructive : nil) { onMenu?(item) } label: {
-                                Text(ProviderMenu.label(item))
-                            }
-                            .disabled(item.disabled)
+            }
+            if !menu.isEmpty {
+                Menu {
+                    ForEach(menu, id: \.self) { item in
+                        Button(role: item.isDestructive ? ButtonRole.destructive : nil) { onMenu?(item) } label: {
+                            Text(ProviderMenu.label(item))
                         }
-                    } label: { MoreIcon() }
-                    .accessibilityLabel(tr("More for {label}", ["label": title]))
-                }
-            }
-            if let until = limit?.resetsAt {
-                Text(tr("Usable again {when}", ["when": resetText(until)])).font(.footnote).foregroundStyle(Palette.inkMuted)
-            }
-            if groups.count == 1 {
-                VStack(spacing: 10) {
-                    ForEach(groups[0].windows) { w in
-                        UsageBar(label: w.label, window: w.window)
+                        .disabled(item.disabled)
                     }
-                }
-            } else if groups.count > 1 {
-                VStack(alignment: .leading, spacing: 12) {
-                    ForEach(Array(groups.enumerated()), id: \.element.id) { idx, g in
-                        if idx > 0 { Divider().overlay(Palette.line) }
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text(g.name).font(.caption.weight(.semibold)).foregroundStyle(Palette.ink)
-                                Spacer(minLength: 4)
-                                if g.limited {
-                                    Text(tr("Limited")).font(.caption.weight(.semibold))
-                                        .padding(.horizontal, 8).frame(minHeight: 20)
-                                        .background(Palette.dangerSoft, in: Capsule())
-                                        .foregroundStyle(Palette.danger)
-                                        .fixedSize()
-                                }
-                            }
-                            if g.limited, let until = g.limitedUntil {
-                                Text(tr("Usable again {when}", ["when": resetText(until)])).font(.caption).foregroundStyle(Palette.inkMuted)
-                            }
-                            VStack(spacing: 10) {
-                                ForEach(g.windows) { w in
-                                    UsageBar(label: w.label, window: w.window)
-                                }
-                            }
-                        }
-                    }
-                }
+                } label: { MoreIcon() }
+                .accessibilityLabel(tr("More for {label}", ["label": title]))
             }
-            if let below { below }
         }
-        .padding(14)
-        .raisedCard()
-        .padding(.leading, isAccount ? 16 : 0)
-        .accessibilityElement(children: menu.isEmpty ? .combine : .contain)
+    }
+
+    @ViewBuilder private func bars(_ groups: [ProviderUsage.Group]) -> some View {
+        if groups.count == 1 {
+            VStack(spacing: 10) {
+                ForEach(groups[0].windows) { w in
+                    UsageBar(label: w.label, window: w.window)
+                }
+            }
+        } else if groups.count > 1 {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(Array(groups.enumerated()), id: \.element.id) { idx, g in
+                    if idx > 0 { Divider().overlay(Palette.line) }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(g.name).font(.caption.weight(.semibold)).foregroundStyle(Palette.ink)
+                            Spacer(minLength: 4)
+                            if g.limited {
+                                Text(tr("Limited")).font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 8).frame(minHeight: 20)
+                                    .background(Palette.dangerSoft, in: Capsule())
+                                    .foregroundStyle(Palette.danger)
+                                    .fixedSize()
+                            }
+                        }
+                        if g.limited, let until = g.limitedUntil {
+                            Text(tr("Usable again {when}", ["when": resetText(until)])).font(.caption).foregroundStyle(Palette.inkMuted)
+                        }
+                        VStack(spacing: 10) {
+                            ForEach(g.windows) { w in
+                                UsageBar(label: w.label, window: w.window)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

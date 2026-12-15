@@ -432,6 +432,9 @@ data class ChatEvent(
     /** An ACP provider's agent (its own logo in the model picker). */
     val agent: String? = null,
     val email: String? = null,
+    /** The subscription the sign-in reports, in words ("ChatGPT Plus"): an account row's subtitle, like a Claude
+     *  account's plan. Null: not known. */
+    val plan: String? = null,
     val emailReported: Boolean? = null,
     val baseUrl: String? = null,
     val keyless: Boolean? = null,
@@ -459,6 +462,14 @@ data class ChatEvent(
 ) {
     /** The accounts listed under the agent (two or more); empty: the agent is its one account. */
     val accountList: List<ProviderUsage> get() = accounts?.takeIf { it.size > 1 }.orEmpty()
+
+    /** Whether it shows as account rows, drawn like the Claude accounts (web ProviderAccounts.tsx `showsAccounts`):
+     *  Codex and Antigravity signed in with a subscription, one account or several. An API key instead of a sign-in
+     *  keeps its provider card. */
+    val showsAccounts: Boolean get() = takesAccounts(kind) && ((accounts?.size ?: 0) > 1 || !status.contains("API key", ignoreCase = true))
+
+    /** The account rows in my order: its accounts, else the provider itself (one sign-in, one row). */
+    val accountRows: List<ProviderUsage> get() = accounts?.takeIf { it.isNotEmpty() } ?: listOf(this)
 
     companion object {
         /** Agents that take further accounts of their own (codex-2, antigravity-2, …): Add account on their card. */

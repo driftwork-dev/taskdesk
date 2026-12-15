@@ -665,5 +665,7 @@
   "Paste the code from the sign-in page:": "Füge den Code von der Anmeldeseite ein:",
   "Waiting for sign-in to finish…": "Warte auf den Abschluss der Anmeldung…",
   "Agents may use the clipboard": "Agenten dürfen die Zwischenablage nutzen",
-  "Use first": "Zuerst verwenden"
+  "Use first": "Zuerst verwenden",
+  "Add a Codex account": "Codex-Konto hinzufügen",
+  "Add an Antigravity account": "Antigravity-Konto hinzufügen"
 }
