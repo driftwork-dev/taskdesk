@@ -288,6 +288,8 @@ export type ProviderStatus = {
   sharedFrom?: string;
   email?: string;
   emailReported?: boolean;
+  /** The subscription in words ("ChatGPT Plus"), where the sign-in reports it. */
+  plan?: string;
   id: string;
   kind: ProviderKind;
   name: string;

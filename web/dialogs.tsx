@@ -28,8 +28,8 @@ import { SubscriptionOrder, type OrderHandle } from './SubscriptionOrder.tsx';
 import { serverText, uiLocale, t, useT, whenAt } from './i18n.ts';
 import { useConfirm } from './ConfirmDialog.tsx';
 import { inOverlay } from './typing.ts';
-import { accountLabel, statusLoader } from './provideraccount.ts';
-import { ProviderAccounts } from './ProviderAccounts.tsx';
+import { accountLabel, firstInOrder, statusLoader } from './provideraccount.ts';
+import { ProviderAccounts, addAccountLabel, showsAccounts } from './ProviderAccounts.tsx';
 
 const inElectron = navigator.userAgent.includes('Electron');
 
@@ -179,7 +179,7 @@ export const KIND_INFO: { kind: ProviderKind; label: string; hint: string; baseU
   { kind: 'anthropic', label: 'Custom endpoint', hint: 'Any Anthropic-compatible API: a LiteLLM proxy, a gateway, the Anthropic API.', baseUrl: '', keyOptional: true }, // i18n-ignore: tr() at render
 ];
 
-type Row = { type: 'acct'; a: Account } | { type: 'prov'; p: ProviderStatus };
+type Row = { type: 'acct'; a: Account } | { type: 'prov'; p: ProviderStatus } | { type: 'pacct'; p: ProviderStatus; a: ProviderStatus };
 
 /** ⇧A: the Claude accounts with their usage, the other providers (OpenRouter, Codex, local models), and adding one. */
 export function AccountSwitch({
@@ -261,7 +261,8 @@ export function AccountSwitch({
   const others = vendorSections.flatMap((s) => (s.loading ? [] : s.list));
   const shownAccounts = providersOnly ? [] : (accounts ?? []);
   const claudeRows: Row[] = shownAccounts.map((a) => ({ type: 'acct' as const, a }));
-  const provRows: Row[] = others.map((p) => ({ type: 'prov' as const, p }));
+  // An agent with several accounts shows its accounts only (ProviderAccounts), one row each.
+  const provRows: Row[] = others.flatMap((p): Row[] => (showsAccounts(p) ? (p.accounts?.length ? p.accounts : [p]).map((a) => ({ type: 'pacct' as const, p, a })) : [{ type: 'prov' as const, p }]));
   // The cards in the order they show; 1–9 and ↑ ↓ follow it. Adding is the head's button (A) and the Claude head's (N).
   // Claude first (vendors.ts `vendorOrder`), then the other vendors.
   const rows: Row[] = [...claudeRows, ...provRows];
@@ -507,7 +508,10 @@ export function AccountSwitch({
   const pick = (r: Row | undefined) => {
     if (!r) return;
     if (r.type === 'acct') pickAccount(r.a);
-    else pickProvider(r.p);
+    else if (r.type === 'pacct') {
+      const ids = (r.p.accounts ?? [r.p]).map((a) => a.id);
+      if (ids[0] !== r.a.id) saveAccountOrder(r.p, firstInOrder(ids, ids, r.a.id));
+    } else pickProvider(r.p);
   };
 
   useEffect(() => {
@@ -516,7 +520,7 @@ export function AccountSwitch({
       if (keyAway() || rowMenuOpen() || inOverlay(e)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const cur = rows[active];
-      const prov = cur?.type === 'prov' ? cur.p : null;
+      const prov = cur?.type === 'prov' || cur?.type === 'pacct' ? cur.p : null;
       const acct = cur?.type === 'acct' && !server ? cur.a : null;
       const tokenAcct = acct?.token ? acct : null;
       if (/^[1-9]$/.test(e.key)) pick(rows[Number(e.key) - 1]);
@@ -529,6 +533,7 @@ export function AccountSwitch({
       else if (e.key === 'u' && (prov ? accountKinds.includes(prov.kind) : accountAgents.length > 0)) setAdding(prov && accountKinds.includes(prov.kind) ? prov.kind : accountAgents.length === 1 ? accountAgents[0].kind : true);
       else if (e.key === 'n' && canAddAccount) setNewEmail('');
       else if (e.key === 'y' && prov?.key) terminal(prov, 'key');
+      else if (e.key === 's' && cur?.type === 'pacct' && cur.a.loginCommand) terminal(cur.a, 'login');
       else if (e.key === 's' && prov?.loginCommand && !prov.accounts) terminal(prov, 'login');
       else if (e.key === 's' && acct && !acct.token) signIn(acct.email, false);
       else if (e.key === 'Backspace' && tokenAcct) removeAccount(tokenAcct);
@@ -690,7 +695,15 @@ export function AccountSwitch({
     <>
       {vendorSections.map((sec) => (
         <Fragment key={sec.id}>
-          <div className="acct-section pcards-vendor">{tr(sec.label)}</div>
+          <div className="acct-section pcards-vendor">
+            <span>{tr(sec.label)}</span>
+            {/* Like "Add a Claude account": an agent that signs in with accounts (Codex, Antigravity) adds one here. */}
+            {!sec.loading && sec.list.filter((p) => accountKinds.includes(p.kind)).slice(0, 1).map((p) => (
+              <Button key={p.id} variant="ghost" size="sm" icon={<I.plus />} kbd="U" onClick={() => setAdding(p.kind)} tip={tr('Sign in to one more account · U')}>
+                {addAccountLabel(p.kind, tr)}
+              </Button>
+            ))}
+          </div>
           {sec.loading ? (
             <div role="status" aria-busy="true" aria-label={tr('Loading…')}>
               {sec.stubs.map((s, k) => (
@@ -709,6 +722,32 @@ export function AccountSwitch({
             </div>
           ) : (
             sec.list.map((p) => {
+              if (showsAccounts(p)) {
+                // Codex, Antigravity: one card per account, like the Claude accounts, and no card of the agent above them.
+                return (
+                  <Fragment key={p.id}>
+                    <ProviderAccounts
+                      provider={p}
+                      checking={checkingIds}
+                      canRemove={admin}
+                      items={() => [
+                        ...(p.ready ? [{ label: tr('Choose a model'), keys: '↵', run: () => pickProvider(p) }] : []),
+                        ...(accountKinds.includes(p.kind) ? [{ label: tr('Add account'), keys: 'U', run: () => setAdding(p.kind) }] : []),
+                        ...(p.key ? [{ label: p.ready && !/sign|ChatGPT/i.test(p.status) ? tr('Replace key') : tr('Enter key'), keys: 'Y', run: () => terminal(p, 'key') }] : []),
+                      ]}
+                      card={() => {
+                        const j = num() - 1;
+                        return { num: j, on: j === active, onHover: () => setActive(j), disabled: !!busy };
+                      }}
+                      onOrder={(order) => saveAccountOrder(p, order)}
+                      onSignIn={(a) => terminal(a, 'login')}
+                      onRemove={(a) => removeAccountOf(p, a)}
+                      onEmail={(a) => setEmailFor(a.id)}
+                      more={(a) => emailFor === a.id && <ProviderEmailForm provider={a} onClose={() => setEmailFor(null)} onSaved={loadProviders} />}
+                    />
+                  </Fragment>
+                );
+              }
               const i = num() - 1;
               const isUse = use?.provider === p.id;
               const wins = p.ready ? providerWins(p.usage) : [];
@@ -718,14 +757,13 @@ export function AccountSwitch({
               const keyLabel = p.ready && !/sign|ChatGPT/i.test(p.status) ? tr('new key') : tr('enter key');
               const loginLabel = p.signIn ? tr('sign in with {how}', { how: p.signIn }) : tr('sign in');
               // One provider per agent: its accounts are rows of their own under it (ProviderAccounts).
-              const folded = (p.accounts?.length ?? 0) > 1;
               const items: Item[] = [
-                ...(!folded && !p.emailReported ? [{ label: tr('Account email'), run: () => setEmailFor(p.id) }] : []),
+                ...(!p.emailReported ? [{ label: tr('Account email'), run: () => setEmailFor(p.id) }] : []),
                 ...(p.ready ? [{ label: tr('Choose a model'), keys: '↵', run: () => pickProvider(p) }] : []),
-                ...(!folded && p.loginCommand ? [{ label: p.signIn ? tr('Sign in with {with}', { with: p.signIn }) : tr('Sign in'), keys: 'S', run: () => terminal(p, 'login') }] : []),
+                ...(p.loginCommand ? [{ label: p.signIn ? tr('Sign in with {with}', { with: p.signIn }) : tr('Sign in'), keys: 'S', run: () => terminal(p, 'login') }] : []),
                 ...(accountKinds.includes(p.kind) ? [{ label: tr('Add account'), keys: 'U', run: () => setAdding(p.kind) }] : []),
                 ...(p.key ? [{ label: p.ready && !/sign|ChatGPT/i.test(p.status) ? tr('Replace key') : tr('Enter key'), keys: 'Y', run: () => terminal(p, 'key') }] : []),
-                ...(admin && !folded ? [{ label: tr('Remove'), keys: '⌫', danger: true, confirm: providerNote(p) ?? true, run: () => removeProviderNow(p) }] : []),
+                ...(admin ? [{ label: tr('Remove'), keys: '⌫', danger: true, confirm: providerNote(p) ?? true, run: () => removeProviderNow(p) }] : []),
               ];
               const card = (
                 <ProviderCard
@@ -746,16 +784,16 @@ export function AccountSwitch({
                       {busy === p.id && <Badge>{tr('Switching…')}</Badge>}
                     </>
                   }
-                  sub={folded ? tr('{n} accounts · new tasks take the first one with room', { n: p.accounts!.length }) : [p.email, sub].filter(Boolean).join(' · ')}
-                  note={folded ? undefined : !p.ready && checkingIds.includes(p.id) ? <Shimmer>{tr('Sign-in complete. Checking your connection…')}</Shimmer> : !p.ready ? serverText(p.status) : undefined}
-                  noteBad={!folded && !p.ready && !checkingIds.includes(p.id)}
-                  bars={folded ? undefined : <WinBars wins={wins} />}
+                  sub={[p.email, sub].filter(Boolean).join(' · ')}
+                  note={!p.ready && checkingIds.includes(p.id) ? <Shimmer>{tr('Sign-in complete. Checking your connection…')}</Shimmer> : !p.ready ? serverText(p.status) : undefined}
+                  noteBad={!p.ready && !checkingIds.includes(p.id)}
+                  bars={<WinBars wins={wins} />}
                   keys={[
                     ...(p.ready ? [['↵', tr('choose a model')] as KeyHint] : []),
-                    ...(!folded && p.loginCommand ? [['S', loginLabel] as KeyHint] : []),
+                    ...(p.loginCommand ? [['S', loginLabel] as KeyHint] : []),
                     ...(accountKinds.includes(p.kind) ? [['U', tr('add account')] as KeyHint] : []),
                     ...(p.key ? [['Y', keyLabel] as KeyHint] : []),
-                    ...(admin && !folded ? [['⌫', tr('remove')] as KeyHint] : []),
+                    ...(admin ? [['⌫', tr('remove')] as KeyHint] : []),
                   ]}
                   items={items}
                 >
@@ -764,25 +802,10 @@ export function AccountSwitch({
                       <SecretLink name={p.key} />
                     </div>
                   )}
-                  {!folded && emailFor === p.id && <ProviderEmailForm provider={p} onClose={() => setEmailFor(null)} onSaved={loadProviders} />}
+                  {emailFor === p.id && <ProviderEmailForm provider={p} onClose={() => setEmailFor(null)} onSaved={loadProviders} />}
                 </ProviderCard>
               );
-              if (!folded) return card;
-              return (
-                <Fragment key={p.id}>
-                  {card}
-                  <ProviderAccounts
-                    provider={p}
-                    checking={checkingIds}
-                    canRemove={admin}
-                    onOrder={(order) => saveAccountOrder(p, order)}
-                    onSignIn={(a) => terminal(a, 'login')}
-                    onRemove={(a) => removeAccountOf(p, a)}
-                    onEmail={(a) => setEmailFor(a.id)}
-                    more={(a) => emailFor === a.id && <ProviderEmailForm provider={a} onClose={() => setEmailFor(null)} onSaved={loadProviders} />}
-                  />
-                </Fragment>
-              );
+              return card;
             })
           )}
         </Fragment>

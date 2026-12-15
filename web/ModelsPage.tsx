@@ -20,7 +20,7 @@ import { roomOf } from './suborder.ts';
 import { LimitBars, claudeWins, resetText } from './dialogs.tsx';
 import { openSecret } from './secretlink.tsx';
 import { ProviderCard } from './ProviderCard.tsx';
-import { ProviderAccounts } from './ProviderAccounts.tsx';
+import { ProviderAccounts, addAccountLabel, showsAccounts } from './ProviderAccounts.tsx';
 import { ProviderWizard } from './ProviderWizard.tsx';
 import { mergeProvider } from './providerwizard.ts';
 import { accountLabel, firstInOrder, statusLoader } from './provideraccount.ts';
@@ -606,7 +606,7 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
 
   const providerRow = (p: ProviderStatus) => {
     // One provider per agent: its accounts are rows of their own under it (ProviderAccounts).
-    const folded = (p.accounts?.length ?? 0) > 1;
+    const folded = showsAccounts(p);
     const canSignIn = !folded && !!(onSignIn && p.loginCommand && signsIn(p));
     const vendorSubs = order.ready.filter((id) => id !== 'claude' && vendorOfSub(id) === vendorOf(p.kind, p.agent));
     const subPos = vendorSubs.indexOf(p.id);
@@ -639,31 +639,9 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
       ...(p.key ? [{ label: p.ready ? tr('Replace key') : tr('Enter key'), run: () => (setKeyFor(p.id), setKeyValue('')) }] : []),
       ...(admin && !folded ? [{ label: tr('Remove'), danger: true, confirm: true, run: () => removeProvider(p) }] : []),
     ];
-    const checking = !folded && !p.ready && checkingIds.includes(p.id);
-    const card = (
-      <ProviderCard
-        key={p.id}
-        current={use?.provider === p.id}
-        logo={<Logo kind={logoKey(p)} />}
-        name={p.name}
-        sub={folded ? tr('{n} accounts · new tasks take the first one with room', { n: p.accounts!.length }) : undefined}
-        badges={
-          checking ? (
-            <Badge><Shimmer>{tr('Checking…')}</Shimmer></Badge>
-          ) : (
-            <>
-              {p.ready && <Badge tone={st.tone}>{st.text}</Badge>}
-              {groups.length > 1 && groups.filter((g) => g.limited).map((g) => <Badge key={g.group} tone="bad">{g.group} · {g.limitedUntil ? tr('Limited · {reset}', { reset: resetText(g.limitedUntil) }) : tr('Limited')}</Badge>)}
-            </>
-          )
-        }
-        note={folded ? undefined : checking ? <Shimmer>{tr('Sign-in complete. Checking your connection…')}</Shimmer> : !p.ready ? <NotReady status={p.status} onSignIn={canSignIn ? () => signIn(p) : undefined} /> : undefined}
-        noteBad={!folded && !p.ready && !checking}
-        bars={p.ready && !folded ? <LimitBars wins={providerWins(p.usage)} /> : undefined}
-        items={items}
-      >
-        {!folded && grantForms(p)}
-        {!folded && emailFor === p.id && <ProviderEmailForm provider={p} onClose={() => setEmailFor(null)} onSaved={providersChanged} />}
+    // The key and edit forms of the agent: under its card, or under its first account when it shows its accounts.
+    const agentForms = (
+      <>
         {keyFor === p.id && (
           <div className="mrow-form team-keyform">
             <Input
@@ -727,12 +705,46 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
             </div>
           </div>
         )}
+      </>
+    );
+    const checking = !folded && !p.ready && checkingIds.includes(p.id);
+    const card = (
+      <ProviderCard
+        key={p.id}
+        current={use?.provider === p.id}
+        logo={<Logo kind={logoKey(p)} />}
+        name={p.name}
+        badges={
+          checking ? (
+            <Badge><Shimmer>{tr('Checking…')}</Shimmer></Badge>
+          ) : (
+            <>
+              {p.ready && <Badge tone={st.tone}>{st.text}</Badge>}
+              {groups.length > 1 && groups.filter((g) => g.limited).map((g) => <Badge key={g.group} tone="bad">{g.group} · {g.limitedUntil ? tr('Limited · {reset}', { reset: resetText(g.limitedUntil) }) : tr('Limited')}</Badge>)}
+            </>
+          )
+        }
+        note={folded ? undefined : checking ? <Shimmer>{tr('Sign-in complete. Checking your connection…')}</Shimmer> : !p.ready ? <NotReady status={p.status} onSignIn={canSignIn ? () => signIn(p) : undefined} /> : undefined}
+        noteBad={!folded && !p.ready && !checking}
+        bars={p.ready && !folded ? <LimitBars wins={providerWins(p.usage)} /> : undefined}
+        items={items}
+      >
+        {!folded && grantForms(p)}
+        {!folded && emailFor === p.id && <ProviderEmailForm provider={p} onClose={() => setEmailFor(null)} onSaved={providersChanged} />}
+        {agentForms}
       </ProviderCard>
     );
     if (!folded) return card;
+    // Several accounts: one card per account, like the Claude accounts, and no card of the agent above them. What the
+    // agent's card offered (add an account, its key, edit) is in each account's menu.
+    const agentItems: Item[] = [
+      ...addAccountItem(p),
+      ...(p.key && p.kind !== 'claude' ? [{ label: tr('Key {name}', { name: p.key }), run: () => openSecret(`taskdesk/${p.key}`) }] : []),
+      ...(admin ? [{ label: tr('Edit'), run: () => setEdit({ id: p.id, name: p.name, baseUrl: p.baseUrl ?? '', key: p.key ?? '', keyless: !!p.keyless, models: p.models.join(' ') }) }] : []),
+      ...(p.key ? [{ label: p.ready ? tr('Replace key') : tr('Enter key'), run: () => (setKeyFor(p.id), setKeyValue('')) }] : []),
+    ];
     return (
       <Fragment key={p.id}>
-        {card}
         <ProviderAccounts
           provider={p}
           checking={checkingIds}
@@ -742,11 +754,13 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
           onRemove={(a) => removeAccountOf(p, a)}
           onEmail={(a) => setEmailFor(a.id)}
           items={(a) => [
+            ...agentItems,
             ...(admin && a.accountGrants?.length ? [{ label: tr('Sharing'), run: () => setSharing((id) => (id === a.id ? null : a.id)) }] : []),
             ...((a.accountGrants?.length ?? 0) > 1 ? (a.accountGrants ?? []).filter((g) => eligible(g) && p.accountOrder?.[0] !== g.id).map((g) => ({ label: tr('Use {name} first', { name: g.email || personName(g.source) }), run: () => preferGrant(p, g) })) : []),
           ]}
           more={(a) => (
             <>
+              {a === (p.accounts ?? [p])[0] && agentForms}
               {grantForms(a)}
               {emailFor === a.id && <ProviderEmailForm provider={a} onClose={() => setEmailFor(null)} onSaved={providersChanged} />}
             </>
@@ -854,7 +868,7 @@ export function ModelsPage({ onClose, onSaved, onSignIn }: { onClose: () => void
                   <Logo kind={logoKind} size={18} />
                   <span>
                     {sec.label}
-                    {(claude || sec.list.filter((p) => order.ready.includes(p.id)).length > 1) && !shut ? <span className="muted"> · {tr('tasks use the first account with room')}</span> : null}
+                    {(claude || sec.list.filter((p) => order.ready.includes(p.id)).length > 1 || sec.list.some((p) => showsAccounts(p) && (p.accounts?.length ?? 0) > 1)) && !shut ? <span className="muted"> · {tr('tasks use the first account with room')}</span> : null}
                     {shut && !sec.loading ? <span className="muted"> · {count}</span> : null}
                   </span>
                 </button>

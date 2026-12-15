@@ -1,10 +1,13 @@
-// The accounts of one agent (Codex, Antigravity) under its card, like the Claude accounts: one low row each, in the
-// person's order (new tasks take the first with room), with its state, usage bars and a ⋯ menu (move up or down, use
-// first, account email, sign in again, remove, and what the page adds: sharing on a shared server). The same rows on
-// the Models page (ModelsPage.tsx) and in ⇧A on a computer (AccountSwitch in dialogs.tsx). One provider per agent:
+// The accounts of one agent (Codex, Antigravity), drawn exactly like the Claude accounts: one card per account in its
+// vendor section, no card of the agent above them: its logo, the account's email, its state, its plan as the subtitle
+// ("ChatGPT Plus"), usage bars and a ⋯ menu (move up or down, use first, account email, sign in again, remove, and what
+// the page adds: sharing on a shared server, choose a model, add an account). A click puts the account first, like a
+// click on a Claude account. In the person's order: new tasks take the first with room. The same rows on the Models
+// page (ModelsPage.tsx) and in ⇧A on a computer (AccountSwitch in dialogs.tsx). One provider per agent:
 // server/routes/accounts.ts foldAccounts; the rules in provideraccount.ts.
-import type { ReactNode } from 'react';
-import { signsIn, type ProviderStatus } from './api.ts';
+import type { ComponentProps, ReactNode } from 'react';
+import { logoKey, signsIn, type ProviderStatus } from './api.ts';
+import { Logo } from './Logo.tsx';
 import { Badge, Button, Shimmer } from './ui.tsx';
 import { I } from './icons.tsx';
 import { LimitBars, resetText } from './dialogs.tsx';
@@ -17,6 +20,14 @@ import { useT } from './i18n.ts';
 /** Kinds whose sign-ins are accounts of one agent (server/providers.ts accountOf). */
 export const ACCOUNT_KINDS = new Set(['codex', 'antigravity']);
 
+/** Whether a provider shows as account rows (ProviderAccounts) instead of a provider card: Codex and Antigravity
+ *  signed in with a subscription, one account or several. An API key instead of a sign-in keeps its provider card. */
+export const showsAccounts = (p: { kind: string; accounts?: unknown[]; status?: string; key?: string; ready?: boolean }) =>
+  ACCOUNT_KINDS.has(p.kind) && ((p.accounts?.length ?? 0) > 1 || !/API key/i.test(p.status ?? ''));
+
+/** The heading button's text: "Add a Codex account", "Add an Antigravity account". */
+export const addAccountLabel = (kind: string, tr: (s: string) => string) => (kind === 'antigravity' ? tr('Add an Antigravity account') : tr('Add a Codex account'));
+
 export function ProviderAccounts({
   provider,
   checking = [],
@@ -27,6 +38,7 @@ export function ProviderAccounts({
   onEmail,
   items,
   more,
+  card,
 }: {
   provider: ProviderStatus;
   /** Accounts whose sign-in just finished and whose status is on the way. */
@@ -41,9 +53,12 @@ export function ProviderAccounts({
   items?: (a: ProviderStatus) => Item[];
   /** Forms under an account (sharing, its email). */
   more?: (a: ProviderStatus) => ReactNode;
+  /** What the page adds to an account's card: its number and keys under the keyboard (⇧A). */
+  card?: (a: ProviderStatus, i: number) => Partial<ComponentProps<typeof ProviderCard>>;
 }) {
   const tr = useT();
-  const list = provider.accounts ?? [];
+  // One sign-in only: that one row, like a single Claude account.
+  const list = provider.accounts?.length ? provider.accounts : [provider];
   const ids = list.map((a) => a.id);
   // The account a new task takes: the first ready one with room.
   const next = list.find((a) => a.ready && !providerLimit(a));
@@ -69,9 +84,9 @@ export function ProviderAccounts({
         return (
           <ProviderCard
             key={a.id}
-            className="pcard-account"
             current={a === next}
-            logo={<span className="pcard-acct-num" aria-hidden="true">{i + 1}</span>}
+            onPick={i > 0 ? () => onOrder(firstInOrder(ids, ids, a.id)) : undefined}
+            logo={<Logo kind={logoKey(provider)} />}
             name={accountLabel(a)}
             badges={
               isChecking ? (
@@ -81,12 +96,12 @@ export function ProviderAccounts({
               ) : limit ? (
                 <Badge tone="bad">{limit.resetsAt ? tr('Limited · {reset}', { reset: resetText(limit.resetsAt) }) : tr('Limited')}</Badge>
               ) : a === next ? (
-                <Badge tone="now">{tr('Takes new tasks')}</Badge>
+                <Badge tone="now">{tr('In use')}</Badge>
               ) : (
                 <Badge tone="ok">{tr('Ready')}</Badge>
               )
             }
-            sub={a.email && a.email !== a.name ? a.name : undefined}
+            sub={a.plan}
             note={
               !a.ready && !isChecking ? (
                 canSignIn ? (
@@ -104,6 +119,7 @@ export function ProviderAccounts({
             noteBad={!a.ready && !isChecking}
             bars={a.ready ? <LimitBars wins={providerWins(a.usage)} /> : undefined}
             items={menu}
+            {...card?.(a, i)}
           >
             {more?.(a)}
           </ProviderCard>

@@ -61,6 +61,9 @@ export type Model = { provider: string; id: string; label: string; isDefault?: b
  * `limitedUntil`: when the provider itself hit a runtime limit and is skipped until (ms; fallback.ts `LimitBook`). */
 export type ProviderStatus = Provider & {
   email?: string;
+  /** The subscription the sign-in reports, in words ("ChatGPT Plus"; Codex `planType`, planName): the subtitle of an
+   *  account row, like a Claude account's plan. */
+  plan?: string;
   emailReported?: boolean;
   accountGrants?: ProviderAccountGrant[];
   accountOrder?: string[];
@@ -703,6 +706,13 @@ export function codexPlanOf(raw: unknown): string | null {
   const r = raw as { rateLimits?: { planType?: unknown } } | null;
   const p = r?.rateLimits?.planType;
   return typeof p === 'string' && /^[a-z0-9_]+$/.test(p) && p !== 'unknown' ? p : null;
+}
+
+/** A ChatGPT plan id in words: `plus` → "ChatGPT Plus", `prolite` → "ChatGPT Pro Lite". */
+export function chatgptPlanName(plan: string | null | undefined): string | undefined {
+  if (!plan) return undefined;
+  const known: Record<string, string> = { free: 'Free', go: 'Go', plus: 'Plus', pro: 'Pro', prolite: 'Pro Lite', team: 'Team', business: 'Business', enterprise: 'Enterprise', edu: 'Edu' };
+  return `ChatGPT ${known[plan] ?? plan.split('_').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')}`;
 }
 
 /** The ChatGPT plan each person's Codex last reported (`codexPlan`; the Usage page's subscriptions). */
@@ -1420,7 +1430,8 @@ async function computeProviderStatus(p: Provider, person?: string | null): Promi
         codexRpc(bin, person, 'account/read', 6_000, account),
       ]);
       const email = providerEmail((identity as { account?: { email?: unknown } } | null)?.account?.email);
-      return { ...base, email, ready: true, status: r.out.split('\n')[0], loginCommand: login, ...(usage.length ? { usage } : {}) };
+      const plan = chatgptPlanName(codexPlans.get(planKey(person, account))?.plan);
+      return { ...base, email, ...(plan ? { plan } : {}), ready: true, status: r.out.split('\n')[0], loginCommand: login, ...(usage.length ? { usage } : {}) };
     }
     const shared = wrapperHasSharedFrom() ? sharedGrantFor(p, person) : null;
     if (shared) {
@@ -1431,7 +1442,8 @@ async function computeProviderStatus(p: Provider, person?: string | null): Promi
           codexRpc(bin, shared.source, 'account/read', 6_000, account),
         ]);
         const email = providerEmail((identity as { account?: { email?: unknown } } | null)?.account?.email);
-        return { ...base, email, ready: true, sharedFrom: shared.source, status: sr.out.split('\n')[0], loginCommand: login, ...(usage.length ? { usage } : {}) };
+        const plan = chatgptPlanName(codexPlans.get(planKey(shared.source, account))?.plan);
+        return { ...base, email, ...(plan ? { plan } : {}), ready: true, sharedFrom: shared.source, status: sr.out.split('\n')[0], loginCommand: login, ...(usage.length ? { usage } : {}) };
       }
     }
     return { ...base, ready: false, status: 'Not signed in: sign in with ChatGPT, or enter an API key', loginCommand: login };
